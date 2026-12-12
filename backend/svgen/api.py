@@ -3,23 +3,23 @@
 Endpoints
 ---------
 GET    /api/health              liveness probe (used by the front-end)
-GET    /api/info                platform, capabilities and engine chain
+GET    /api/info                platform, capabilities, engine chain and limits
 GET    /api/engines             the render engine report on its own
 GET    /api/logs                current logging state
 POST   /api/logs                {enabled: bool, level: "quiet|info|debug"}
 POST   /api/validate            {svg} -> animation timeline + warnings
 POST   /api/render              {svg, format, ...} -> bytes (synchronous)
-POST   /api/export              same, always with a download filename
-POST   /api/jobs                {svg, format, ...} -> {id} (asynchronous)
+POST   /api/export              sync download; async: true submits a job
+POST   /api/jobs                {svg, format, ...} -> 202 {ok, job: {id, ...}}
 GET    /api/jobs                list recent jobs
-GET    /api/jobs/<id>           job status + progress
-GET    /api/jobs/<id>/events    Server-Sent Events progress stream
-GET    /api/jobs/<id>/result    the finished bytes
+GET    /api/jobs/<id>           status + request; ?summary=1 omits the request
+GET    /api/jobs/<id>/events    raw job snapshots as SSE, then an end event
+GET    /api/jobs/<id>/result    finished bytes (409 if unfinished, 404 if expired)
 DELETE /api/jobs/<id>           cancel a job
 GET    /                        the studio
 
-The synchronous endpoints exist for small stills; anything animated should go
-through /api/jobs so the UI can show progress and allow cancellation.
+Prefer /api/jobs for animations and progress. This local server has no login.
+Keep it on loopback. Request fields and client examples: docs/RENDERING.md.
 """
 
 import gzip

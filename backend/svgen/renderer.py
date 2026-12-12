@@ -1,15 +1,12 @@
 """Render orchestration.
 
-Engine selection, in preference order:
+Auto prefers a browser for stills. For animations the sampler can route
+supported geometry directly to Rust. The portable Python engine is the
+dependency-free fallback; neither native path handles non-ASCII text or
+the full browser SVG model. Explicit engine requests fail if unavailable.
 
-  1. **headless browser** — Chrome/Edge (or Firefox/Gecko) for maximum fidelity:
-     real fonts, CJK text, the full SVG feature set
-  2. **native Rust rasterizer** — fast, no browser needed, same feature set as
-     the pure-Python engine because geometry/transform/gradient work is shared
-  3. **pure-Python rasterizer** — zero-dependency fallback, always available
-
-Animation (`mp4` / `webm` / `gif` / `zip`) is produced by streaming baked SMIL
-frames to FFmpeg, the GIF encoder or a lossless PNG sequence archive.
+The sampler streams a supported SMIL subset into FFmpeg (MP4/WebM), the
+GIF encoder or a numbered PNG ZIP. Raster/Rust grids default to 2 per axis.
 
 Everything long-running accepts `progress(stage, done, total)` and `cancel()`
 callbacks so the HTTP layer can expose real job progress and cancellation.

@@ -1,11 +1,8 @@
-"""Command-line interface. The backend works fully standalone:
+"""SVGen command-line help and dispatch.
 
-    svgen info
-    svgen validate file.svg
-    svgen render file.svg -f png|jpg|bmp|webp|gif|mp4|webm|zip [--width W] [--height H]
-    svgen render - < input.svg -f png -o out.png
-    svgen serve [--host H] [--port P] [--static DIR] [--open] [--logs on|off]
-    svgen logs on|off
+Use `python3 backend/svgen.py --help` from the source root. Render accepts an
+SVG file or stdin, not an editable .svgen.json project; use Studio to export
+that project as SVG first. Examples and API: docs/RENDERING.md.
 """
 
 import argparse
@@ -31,7 +28,7 @@ def cmd_info(args):
     print("  ffmpeg          : %s" % (caps["ffmpeg_path"] or "not found"))
     print("  Chrome/Edge     : %s" % (caps["chrome_path"] or "not found"))
     print("  Firefox/Gecko   : %s" % (caps.get("firefox_path") or "not found"))
-    print("  Rust engine     : %s" % (caps["rust_info"]["path"] if caps.get("rust") else "not built (run: svgen build-rs)"))
+    print("  Rust engine     : %s" % (caps["rust_info"]["path"] if caps.get("rust") else "not built (run: python3 backend/svgen.py build-rs)"))
     print("  Pillow          : %s" % ("yes" if caps["pillow"] else "no"))
     print("  default engine  : %s" % caps["engine"])
 
@@ -183,14 +180,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="svgen",
         description="SVGen — SVG drawing & animation studio backend (standalone).",
-        epilog="Examples:\n"
-               "  svgen info\n"
-               "  svgen validate art.svg\n"
-               "  svgen render art.svg -f png -o out.png\n"
-               "  svgen render art.svg -f zip --fps 24 -o frames.zip  # RGBA PNG sequence\n"
-               "  svgen render art.svg -f mp4 --duration 2 --fps 30 -o out.mp4\n"
-               "  svgen serve --port 8090 --open\n"
-               "  svgen logs on\n")
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""From the repository root (no global command required):
+  python3 backend/svgen.py serve --host 127.0.0.1 --port 8090
+  python3 backend/svgen.py engines
+  python3 backend/svgen.py validate examples/Beacon.svg
+  python3 backend/svgen.py render examples/Beacon.svg -f png --engine raster -o beacon.png
+  python3 backend/svgen.py render examples/Beacon.svg -f zip --width 384 --height 216 --fps 24 -o frames.zip
+
+Open .svgen.json projects in Studio. Export SVG for CLI or HTTP rendering.
+See docs/RENDERING.md for video dependencies, sampling and asynchronous jobs.""",
+    )
     parser.add_argument("--version", action="version", version="svgen " + __version__)
     parser.add_argument("--quiet", action="store_true", help="disable all logging output")
     parser.add_argument("--verbose", action="store_true", help="enable debug logging")
@@ -199,29 +199,30 @@ def main(argv=None):
     p_info = sub.add_parser("info", help="show platform / tool capabilities")
     p_info.set_defaults(func=cmd_info)
 
-    p_val = sub.add_parser("validate", help="validate an SVG file")
-    p_val.add_argument("input", help="input .svg file (use - for stdin)")
+    p_val = sub.add_parser("validate", help="inspect SVG structure and supported animation timing")
+    p_val.add_argument("input", help="path to an SVG file; stdin is supported by render only")
     p_val.set_defaults(func=cmd_validate)
 
-    p_render = sub.add_parser("render", help="render an SVG to an image/video")
+    p_render = sub.add_parser("render", help="render SVG to a still, animation or PNG sequence ZIP")
     p_render.add_argument("input", help="input .svg file (use - for stdin)")
     p_render.add_argument("-f", "--format", default="png", choices=sorted(
         set(renderer.SUPPORTED_STILL + renderer.SUPPORTED_VIDEO)),
-        help="output format")
+        help="output format (default: png; mp4/webm require FFmpeg)")
     p_render.add_argument("--width", type=int, default=None)
     p_render.add_argument("--height", type=int, default=None)
-    p_render.add_argument("--duration", type=float, default=None, help="video length in seconds")
-    p_render.add_argument("--fps", type=int, default=30, help="animation frame rate (1-120; GIF capped at 50)")
+    p_render.add_argument("--duration", type=float, default=None, help="animation length in seconds (up to 600)")
+    p_render.add_argument("--fps", type=int, default=30, help="frames per second (default: 30; range: 1-120; GIF capped at 50)")
     p_render.add_argument("--background", default=None, help="background color (hex)")
-    p_render.add_argument("--engine", default="auto", choices=["auto", "chrome", "firefox", "raster", "rust"])
-    p_render.add_argument("--supersample", type=int, choices=[1,2,3,4], default=2, help="Native raster samples per axis; choose --engine rust or raster (default: 2)")
+    p_render.add_argument("--engine", default="auto", choices=["auto", "chrome", "firefox", "raster", "rust"],
+                          help="default: auto; raster uses the Python standard library; rust needs build-rs")
+    p_render.add_argument("--supersample", type=int, choices=[1,2,3,4], default=2, help="samples per axis (default: 2); custom grids need rust or raster, up to 96 Mi samples")
     p_render.add_argument("--quality", type=int, default=None, help="JPEG/WebP quality or MP4/WebM CRF (lower CRF gives higher quality)")
     p_render.add_argument("-o", "--output", default=None, help="output file path")
     p_render.set_defaults(func=cmd_render)
 
     p_serve = sub.add_parser("serve", help="start the HTTP API + front-end server")
-    p_serve.add_argument("--host", default="127.0.0.1", help="bind host")
-    p_serve.add_argument("--port", type=int, default=8090, help="bind port")
+    p_serve.add_argument("--host", default="127.0.0.1", help="loopback by default; no authentication")
+    p_serve.add_argument("--port", type=int, default=8090, help="first port to try (default: 8090); use the printed URL")
     p_serve.add_argument("--static", default=None, help="front-end static dir (auto-detect)")
     p_serve.add_argument("--open", action="store_true", help="open the studio in a browser")
     p_serve.add_argument("--logs", choices=["on", "off"], default=None, help="enable/disable logging")
@@ -234,7 +235,7 @@ def main(argv=None):
     p_eng = sub.add_parser("engines", help="show the render engine chain and tool availability")
     p_eng.set_defaults(func=cmd_engines)
 
-    p_build = sub.add_parser("build-rs", help="compile the native Rust renderer (needs cargo)")
+    p_build = sub.add_parser("build-rs", help="build the optional renderer (Rust 1.88+ with Cargo; paint protocol v3)")
     p_build.add_argument("--debug", action="store_true", help="build without optimizations")
     p_build.set_defaults(func=cmd_build_rs)
 

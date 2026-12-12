@@ -1,8 +1,8 @@
 """Load the native Rust rasterization engine (`svgen_rs`) and render to RGBA.
 
-Locates the compiled shared library for the current platform, exposes a
-`render_to_pixels()` equivalent, and returns None when the library is absent so
-callers can fall back to the pure-Python rasterizer.
+Locates the compiled shared library for the current platform, checks the
+paint protocol, and provides RGBA buffers. `engine()` returns None if absent;
+explicit `render_to_pixels()` requests raise RuntimeError instead.
 """
 
 import ctypes

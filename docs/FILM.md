@@ -1,16 +1,18 @@
 # SVGen Studio · 逐帧动画与渲染 / Animation & rendering
 
-[中文](#中文) · [English](#english) · [验证记录 / QA](R3-ACCEPTANCE-zh.md) · [示例工程 / Project](../examples/Beacon.svgen.json) · [动画 / SVG](../examples/Beacon.svg)
+[中文](#中文) · [English](#english) · [工作台 / Workbench](WORKBENCH.md) · [输出 / Rendering](RENDERING.md) · [历史验收 / QA](R3-ACCEPTANCE-zh.md) · [示例工程 / Project](../examples/Beacon.svgen.json) · [动画 / SVG](../examples/Beacon.svg)
 
 ![实际工作台截图：潮汐航标，第 31 帧，燕鸥两张画交替曝光 / Beacon, frame 31, alternating tern drawings](film-workbench.png)
 
 ## 中文
 
+`Shift+M` 是 15 个动效预设，`Shift+W` 是 15 个帧段操作。前者把常见动效写成关键帧，后者处理一段已有画面或生成过渡。无需为同一段动画先后运行两者。
+
 ### 从一只海鸟开始
 
-1. 在源码根目录执行 `python3 backend/svgen.py serve --host 127.0.0.1 --port 8090`，打开 [本地工作台](http://127.0.0.1:8090)。若有未保存内容，先用 `Ctrl+S` 下载工程备份。
-2. `Shift+T` 选择「潮汐航标」，也可以 `Ctrl+O` 打开 `examples/Beacon.svgen.json`。这是 1280 × 720、24 fps、4 秒、47 个可编辑图层的工程。按空格播放，再停在第 31 帧。
-3. `Shift+F` 在曝光表和属性轨道间切换。对照「燕鸥 1」「燕鸥 2」：实心点起画，空心点留白；两幅画交错出现，位置与旋转仍由属性键控制。单击格子定位、拖动取帧段；格子有焦点时可用方向键，按住 Shift 延伸。帧号从 1 开始，工程以秒保存，首帧即第 0 秒。
+1. 在源码根目录执行 `python3 backend/svgen.py serve --host 127.0.0.1 --port 8090`，打开终端打印的地址（通常是 [本地工作台](http://127.0.0.1:8090)）。若有未保存内容，先用 `Ctrl+S` 下载工程备份。
+2. `Shift+T` 选择「潮汐航标」，也可以 `Ctrl+O` 打开 `examples/Beacon.svgen.json`。这是 1280 × 720、24 fps、4 秒、47 个可编辑图层的工程。按空格播放，再按一次暂停。
+3. `Shift+F` 在曝光表和属性轨道间切换。在帧号框输入 31 后回车。对照「燕鸥 1」「燕鸥 2」：实心点起画，空心点留白；两幅画交错出现，位置与旋转仍由属性键控制。单击格子定位、拖动取帧段；格子有焦点时可用方向键，按住 Shift 延伸。帧号从 1 开始，工程以秒保存，首帧即第 0 秒。
 4. 选「引航星」之一，按 `F8` 检查关联实例。改一颗星的填充并提交，另外三颗也会改变；移动或旋转只影响当前实例。按 `Ctrl+Z` 撤销。要独立改造一颗星，先解除它的关联。
 5. 开启分色洋葱皮，再打开安全框，检查主体是否留在画面中心。用 `Ctrl+S` 保存可编辑工程；用导出面板生成动画 SVG 或 MP4。参考线、选框和洋葱皮都不会进入成片。导回 SVG 只适合提取基本几何，**不要用它代替工程文件**。
 
@@ -42,6 +44,8 @@
 浏览器 / Auto 维持引擎原有采样。显式选择 Rust 或 Python 光栅器可调每轴 1–4 倍超采样，默认 2。每轴 4 倍需要每像素 16 个样本；单帧上限 24 Mi 像素、96 Mi 样本，因此 3840×2160 可选 3 倍但不能选 4 倍。中文与复杂浏览器特效优先浏览器引擎；原生光栅器不是全套浏览器实现。Rust 为可选路径，旧版原生库需要重新构建。命令见文末。
 
 ## English
+
+Use `Shift+M` for 15 motion presets or `Shift+W` for 15 frame-span operations. The first writes familiar moves as keys; the second edits a range or generates new drawings. They are separate tools, not two steps of one wizard.
 
 ### A four-second loop
 
@@ -82,7 +86,7 @@ python3 backend/svgen.py render examples/Beacon.svg --engine rust \
   --quality 17 -f mp4 -o beacon.mp4
 ```
 
-HTTP: `POST /api/jobs` takes e.g. `{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><circle cx=\"32\" cy=\"32\" r=\"23\"/></svg>","engine":"raster","format":"png","supersample":3}`. Inspect `GET /api/info` → `limits.max_samples` before choosing a high-resolution grid.
+[HTTP 调用与下载 / HTTP workflow](RENDERING.md#http-api): `POST /api/jobs` accepts `{"svg":"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><circle cx=\"32\" cy=\"32\" r=\"23\"/></svg>","engine":"raster","format":"png","supersample":3}`. Inspect `GET /api/info` → `limits.max_samples` before choosing a high-resolution grid.
 
 ### 工作流参考 / Workflow references
 

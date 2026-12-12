@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""SVGen backend launcher (works from anywhere).
+"""Run from the source root; no installed `svgen` command is required.
 
-    python svgen.py info
-    python svgen.py serve --open
-    ...
+    python3 backend/svgen.py info
+    python3 backend/svgen.py serve --host 127.0.0.1 --port 8090 --open
+
+For batch rendering and HTTP clients, see docs/RENDERING.md.
 """
 
 import os

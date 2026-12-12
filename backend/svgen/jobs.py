@@ -1,11 +1,9 @@
 """Background render jobs.
 
-A synchronous HTTP render of an mp4 can block for a minute; the studio needs a
-progress bar, a cancel button and a result it can fetch when it is ready. This
-module owns that: one worker thread per job (bounded), a live progress record,
-a cancellation event, and the finished bytes held in memory until they expire.
-
-Deliberately dependency-free — `threading` and `queue` only.
+A fixed pool of up to four workers serves a bounded in-memory queue.
+Job snapshots support polling and SSE. A terminal result or retryable SVG
+request may be evicted under memory pressure or after the retention window.
+See docs/RENDERING.md for the HTTP lifecycle.
 """
 
 import sys

@@ -1,6 +1,17 @@
 # Changelog / 变更记录
 
-## Unreleased · Animation & rendering R3 / 逐帧动画与渲染
+[中文入门](README_zh.md) · [English quick start](README.md) · [文档 / Guides](docs/README.md)
+
+**当前主线 / Current main.** R1、R2、R3 是开发阶段，不是三个发行版本。三轮源码已在 [0490997](https://github.com/Hotsteel2901/Svgen/commit/0490997f8d8bafa6356a56b823e98a03220df588) 一并进入 main；下文基线和协议号只描述各阶段。直接使用当前源码，不必寻找旧 ZIP 或依次应用补丁。
+
+R1–R3 are development milestones, not tags or separate releases. All three landed together in the linked commit. Historical baselines and protocol versions below apply only to those stages. Use the current source directly.
+
+## Documentation / 文档与帮助
+
+- Reorganised both READMEs around current workflows. Added the [example index](examples/README.md), [render/API guide](docs/RENDERING.md) and [development reference](docs/DEVELOPMENT.md). 中英文首页以实际使用流程为主，分开说明模板与示例、动效预设与帧段操作、工程和导出物。
+- Corrected in-app recovery and version labels, command examples and asynchronous API response notes. 修正帮助面板、命令示例和异步响应说明；原验收记录按时间归档。
+
+## R3 · Animation & rendering / 逐帧动画与渲染
 
 Base / 基线：`SVGen-Studio-R2-Source.zip` (SHA-256 `de64d6f3b489afdfd624039d6e60966459f0b4e8e8ba7167b12dac975ccaa970`). No required dependency. Project v3 adds optional fields. Rebuild native libraries for paint protocol v3. / 不新增必需依赖，v3 工程扩展，需重编可选 Rust 库。
 
@@ -10,7 +21,7 @@ Base / 基线：`SVGen-Studio-R2-Source.zip` (SHA-256 `de64d6f3b489afdfd624039d6
 - **Native / 原生**: 1–4× antialias grids, grouped opacity, inherited paint and visibility, miter and dash fixes, SMIL timing, bounded per-job caches, repeated frame reuse, PNG lane filtering and direct native RGBA → FFmpeg. 修正不透明度、虚线、尖角和动画时序，降低重复渲染开销，补充资源限制及失败恢复测试。
 - **Guide / 说明**: [使用 / Usage](docs/FILM.md) · [验证与限制 / QA](docs/R3-ACCEPTANCE-zh.md).
 
-## Unreleased · Creative workbench R2 / 创作工作台第二轮（未发布）
+## R2 · Creative workbench / 创作工作台
 
 Base / 增量基线：first handoff `SVGen-Studio-Source.zip`，SHA-256 `5589b77b7a47b506d966f51d21348f6981970d9b8d1486a26fa5444762bb4278`。This is a source handoff, not a version tag. No required new dependency; schema v3 and native protocol v2 remain unchanged.
 
@@ -20,7 +31,7 @@ Base / 增量基线：first handoff `SVGen-Studio-Source.zip`，SHA-256 `5589b77
 - **Correctness / 修复**：swap active gradient paints rather than tool defaults, keep duplicate order and independent IDs, restore history without re-importing snapshots, prevent repeated resize exponentiation, fix skew/flip math, refresh translated status and prevent stale cancelled sheet jobs。修正渐变交换、复制、历史恢复、连续缩放、剪切和翻转、语言切换和取消图集后重试。
 - **Tests / 验证**：the normal Node and Playwright suites include the new workbench cases, a standalone selection benchmark and real file/decoded-frame checks. [使用方法 / Guide](docs/WORKBENCH.md) · [验收报告](docs/R2-ACCEPTANCE-zh.md).
 
-## Unreleased · Studio upgrade / 未发布工作区
+## R1 · Studio upgrade / 基础工作台与恢复
 
 Base: `cdf40622818fb151c9a0fab4e222287774699d9f`. This is a source handoff, not a tag or published release. Version **3** is the project schema; **2** is the native rendering protocol.
 

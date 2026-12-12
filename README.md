@@ -1,105 +1,91 @@
-# SVGen Studio — SVG Drawing & Animation Studio
+# SVGen Studio
 
-> [中文文档](README_zh.md) · **English** · [Changes](CHANGELOG.md) · [Workbench guide](docs/WORKBENCH.md#english) · [Animation guide](docs/FILM.md#english) · [R3 report (中文)](docs/R3-ACCEPTANCE-zh.md) · [First upgrade report (中文)](docs/ACCEPTANCE-zh.md)
+**English** · [简体中文](README_zh.md) · [Guides](docs/README.md#english) · [Examples](examples/README.md#english) · [Changelog](CHANGELOG.md)
 
-Draw vectors, tune keyframes and export stills or motion locally. The browser uses native ES modules and Canvas 2D. The core Python service uses the standard library. No frontend build, account, or cloud service required.
+Draw a vector illustration, animate it with property tracks or individual drawings, then export a loop, a sprite sheet or a video. **SVGen Studio runs locally** in a browser with a Python service. The editor needs no npm build, account or hosted API.
 
-![Beacon at frame 31: two tern poses share an exposure sheet](docs/film-workbench.png)
+![Beacon in SVGen Studio: two tern drawings alternate on the exposure sheet at frame 31](docs/film-workbench.png)
+
+*Beacon, frame 31 of 96. The bird’s two wing poses alternate without changing its opacity keys. [Open the editable project](examples/Beacon.svgen.json) · [View the animated SVG](examples/Beacon.svg)*
 
 ## Start
 
-Extract the source archive, then run at the repository root:
+Use Python 3.9+ and a modern browser with JavaScript enabled. The complete workflow was checked on Linux x86-64 with Python 3.12 and Chromium. Rust, FFmpeg and Pillow are optional.
 
 ```sh
+git clone https://github.com/Hotsteel2901/Svgen.git
+cd Svgen
 python3 backend/svgen.py serve --host 127.0.0.1 --port 8090
 ```
 
-Open [http://127.0.0.1:8090](http://127.0.0.1:8090). Stop with `Ctrl+C`. Use the server rather than double-clicking the HTML file. Keep it on loopback.
+Already have the source? Run only the last line **from the folder containing `backend/` and `frontend/`**. On Windows, use `py -3` in place of `python3` if that is your Python launcher.
 
-- First launch opens [Eclipse orbit](examples/Eclipse.svgen.json), an editable 1280 × 720, 30 fps, three-second project. Tap Space to play, or examine the Moon tracks in Layers. The project menu reopens the example on request. [Animated SVG sample](examples/Eclipse.svg).
-- Start blank with New in the top bar. `Ctrl+O` opens a project or creates a project using the SVG artboard. `Ctrl+Shift+O` adds SVG to the current composition. Drop files or paste SVG. Replacements can be cancelled; download a project copy if auto-save fails.
-- Press `R`, drag a rectangle or hit `Enter` to centre a default shape, then `V` to select. Drag to marquee, `Shift` to extend. Drag a corner to scale or the top handle to rotate. Scrub numeric labels or type exact values. Right-click or long-press for the context menu; `Esc` cancels a gesture.
-- Hold Space and drag or use the middle button to pan. Pinch to zoom and pan. Drag the desktop dock edge or timeline divider to resize, then use Reset workspace in the project menu to restore defaults. Collapse the dock on tablets; use bottom navigation on phones. Expand Tools in narrow timelines.
+Open the address printed in the terminal, normally [127.0.0.1:8090](http://127.0.0.1:8090). Studio tries the next 11 ports if necessary. Keep the terminal open; stop it with `Ctrl+C`. Don’t double-click `frontend/index.html` or expose the unauthenticated server to the internet.
 
-## R3 · Animation and rendering (source, unreleased)
+### Try a first edit
 
-Try `Shift+T` → [Beacon](examples/Beacon.svgen.json). Watch the tern alternate between two drawings. `Shift+F` toggles the exposure sheet and the original property tracks. `Shift+W` opens 15 tween and frame-span operations. `Shift+O` sets onion skins. `F8` manages linked graphic symbols.
+1. A fresh browser profile opens [Eclipse orbit](examples/Eclipse.svgen.json). Press `Space` to play. If you have an existing draft, save it with `Ctrl+S` first.
+2. Press `Shift+T` and choose **Beacon**. Press `Shift+F` to open the exposure sheet. Click frame 31 and compare the two tern rows. A filled dot starts an exposure; a hollow one blanks it.
+3. Select one guide star. `F8` opens the graphic symbol library. Change its fill in the inspector to update all four stars; move it to change only that instance. Undo with `Ctrl+Z`.
+4. Save a **.svgen.json** project with `Ctrl+S`. Use `Ctrl+E` for delivery, not as your editable backup. To keep working in another browser, open the project there with `Ctrl+O`.
 
-- [Learn with the sample](docs/FILM.md#english) · [Animated SVG](examples/Beacon.svg) · [Measured results and caveats (中文)](docs/R3-ACCEPTANCE-zh.md)
-- Choose explicit Rust or Python raster for 1–4× sampling per axis (up to 3× at UHD). Run `python3 backend/svgen.py build-rs` again for an older native installation. The standard library path is build-free.
-- Old projects still load. Save separately once you use symbols, blank exposures or animated dash offsets: older versions can discard new fields on save.
-
-## Second workbench upgrade (source, unreleased)
-
-**Design** opens the live navigator and searchable asset shelf. Drag a shape onto the canvas or use Insert on a phone. Switch to **Animation** for keyframes, or **Focus** for an unobstructed canvas. Ctrl+K finds commands, shapes and layers in English or Chinese. Shift+K binds the 1–9 keys to favourites.
-
-- **Build:** 40 parametric shapes (Shift+S), six new editable templates alongside Eclipse (Shift+T), saved parts (Shift+U), grid/radial/step repeats, rulers/guides, compound holes, contour separation and whole-selection reflection.
-- **Style:** 16 palettes (Shift+C), independent style copy/paste, and a document-ink finder (Shift+I) that also matches gradient stops. Compare before applying.
-- **Animate:** 15 editable motion presets (Shift+M), including follow-path baking, stagger, retiming, continuous-curve reversal, timeline cues (M) and a session history browser (Shift+H).
-- **Deliver:** selection SVG / transparent PNG, browser-local sprite sheets + JSON (Shift+E) and the original full export pipeline. No new runtime dependency. Old project migration and schema v3 are retained.
-
-Try [Solstice, an editable six-layer project](examples/Solstice.svgen.json) or view [the animated SVG](examples/Solstice.svg). For procedures, compatibility notes and limits see the [workbench guide](docs/WORKBENCH.md#english). The existing [animation view](docs/studio-preview.png) remains available.
+[Three editable studies](examples/README.md#english) · [Build a sundial](docs/WORKBENCH.md#english) · [Animate a bird](docs/FILM.md#english)
 
 ## Artwork and timing
 
-1. **Paint.** Select a layer, then Inspector → Vector editing. Choose Fill or Stroke, then Linear, Radial or Solid. Click the ramp to add a stop; drag it or type its position and opacity. Adjust endpoints, centre and radius on the canvas. Each duplicate owns its paint servers. Imported gradients use object-local coordinates and a gradient transform.
-2. **Paths.** Select a path and edit nodes. Insert, remove and drag anchors, move handles, change a smooth point to a corner, or toggle a contour closed. Cubics are subdivided on the curve, not repeatedly converted to polylines. Imported arcs are approximated with curves.
-3. **Layers.** Filter, double-click to rename, toggle visibility or lock, and drag to reorder. Group a selection; `Ctrl`/`Cmd` click a member for inner selection. Flat logical groups retain world coordinates, tracks and stacking order. Ungroup before nesting. A locked member prevents ungrouping. Distribute three or more editable layers at equal edge gaps. Smart guides, grid snapping and time snapping are separate.
-4. **Tracks.** Pick a property and add keys with different values at two times. Animate X, Y, rotation, X/Y scale, opacity and stroke width. Expand tracks, scroll, and change the time scale with +/- or `Ctrl`+wheel. Marquee or `Shift`-select across tracks. Dragging previews collisions; only a key at the same destination on that property is replaced on release. Crossed keys survive; cancelling leaves all tracks intact.
-5. **Timing.** With the timeline focused, `←/→` step one frame and `Shift+←/→` move selected keys. `Ctrl+C/V` copies keys on the original tracks relative to the playhead. `Delete` removes selected keys. The curve editor names the affected segment. Drag two handles, edit four numbers, pick a preset or reset. Set a work area for looping and export. Project files retain curves. Animated SVG samples the motion; hold transitions include a sample just before the step.
+| Task | Start here |
+| --- | --- |
+| Compose | **Design** shows the navigator and asset shelf. Drag a shape onto the artboard, or use **Insert** on a phone. Switch to **Animation** for the timeline or `F` for Focus. |
+| Draw and style | `Shift+S`: **40 parametric shapes**. `Shift+T`: **8 editable templates**. `Shift+C`: **16 palettes**. Edit gradients on the canvas, reshape Bézier contours and replace document colours with `Shift+I`. |
+| Arrange | Search and reorder layers, lock, group, align or distribute. `Shift+R` manages guides; `Shift+D` repeats a selection in a grid, ring or sequence. Compound holes use even–odd fill, not Boolean union. |
+| Reuse | `Shift+U` inserts independent browser-local parts. `F8` manages linked, single-layer graphics **inside the project**. Art and paint are shared; transforms, opacity, keys and exposure are independent. |
+| Animate properties | Key **X, Y, rotation, X/Y scale, opacity, stroke width and dash offset**. `Shift+M` offers **15 motion presets**, including baked path following. Adjust easing, retime or reverse tracks. |
+| Animate drawings | `Shift+F` toggles the sheet. `F5` inserts a frame, `F6` captures a pose, `F7` starts a blank exposure. Set drawing holds of one to four frames. `Shift+O` adjusts onion skins. |
+| Edit a span | `Shift+W` opens **15 span operations**, distinct from motion presets. Connect poses, bake shape changes, animate a stroke, reverse sampled keys, paste loops or set the work area. |
+| Find a command | `Ctrl+K` searches commands, layers and shapes in English or Chinese. `Shift+K` assigns number keys 1–9. `?` / `F1` opens in-app help. |
+
+**Choose the right animation tool.** Motion presets and property tweens write editable keys. Shape tween generates 3–120 exposed drawings from two solid single outlines. It preserves the source layers, hidden, rather than replacing them. See [what can be tweened](docs/FILM.md#english). There is no FLA, SWF or ActionScript support.
 
 ## Save and recover
 
-- `Ctrl+S` downloads a project. Save as creates an independent project. Click the save indicator or Recent & recovery to inspect drafts, recover the previous revision, retry a failed save, or clear entries. Switching cancels pending saves. An intervening write from another tab causes a fork rather than silent replacement.
-- Schema **v3** reads older projects and `svgen.scene.v2`. Migration keeps the old slot. An intentionally empty composition stays empty. Corrupt, invalid or future projects do not replace the open document. Older Studio versions do not understand new gradient, group and curve data; keep the original.
-- Drafts belong to this browser profile and origin. `localhost` and `127.0.0.1` differ. One prior revision is retained when space permits. Browser cleanup, private browsing and storage quotas affect recovery. Download regular backups. Local undo history lasts for the session, up to 240 steps or about 48 MiB, always retaining at least the latest step.
+- `Ctrl+O` opens an editable project or creates a new document from an SVG. `Ctrl+Shift+O` imports SVG into the current document. SVG import reconstructs supported geometry, not an external animation timeline or every CSS effect. Keep the original.
+- The save indicator opens **Recent & recovery**. Drafts, saved parts and number bindings belong to the current browser and origin. A different port, `localhost` instead of `127.0.0.1`, or a different profile can make them appear missing. Reopen the original address before assuming data is lost.
+- `Shift+H` browses session history (up to 240 edits or roughly 48 MiB). A prior draft revision is kept when storage permits. A file saved with `Ctrl+S` survives site-data clearing; a draft may not.
+- **Project schema v3** reads earlier projects. Keep a separate copy when using older builds: they may drop optional fields such as linked graphics, exposures and dash keys. The project schema, Rust paint protocol and CLI version are different identifiers.
 
 ## Export
 
-Choose presets or size, aspect lock, background and engine in Export. Stills use the playhead unless First frame is selected. Animations support the full duration, work area or custom in/out times. Changing output dimensions does not resize the artboard. A mismatched aspect ratio centres the artwork without stretching. The job shelf shows requested versus actual engines, progress, cancellation, retry and download.
+Use `Ctrl+E` for the full artboard. Stills default to the playhead; animations can use the full clip, the work area or custom In/Out times. Export size does not resize the document.
 
-| Format | Behaviour and dependencies |
+| Deliverable | Where / what you need |
 | --- | --- |
-| SVG | Static or animated SMIL, written in the browser. Other devices need matching fonts. |
-| PNG | Alpha supported. Local PNG snapshots and SVG saves remain available if an already loaded editor loses its server. |
-| PNG sequence | Choose PNG → frame dropdown → PNG sequence · ZIP. Sequential `frame-000001.png` files plus `sequence.json` with dimensions, frame count and rate. No Pillow or FFmpeg required. Archive limit 128 MiB. |
-| BMP / JPG / WebP | BMP is built in; JPG and WebP require Pillow. The export panel defaults transparent backgrounds to white for BMP/JPG. |
-| GIF | Python or optional Rust, binary transparency. At most 50 fps, with delays allocated cumulatively in centiseconds. Players may impose a different minimum delay. |
-| MP4 / WebM | FFmpeg with libx264 / libvpx-vp9. Silent, no alpha, dimensions rounded up to even pixels. A smaller CRF gives higher quality. |
+| Static or animated SVG | Browser export. The animation uses SMIL. Text on other devices depends on fonts. |
+| PNG, BMP, GIF | Python’s built-in raster path works for supported vector art. GIF has binary transparency and a 50 fps cap. |
+| Lossless PNG sequence | **PNG → PNG sequence · ZIP**. One file per frame plus `sequence.json`, up to 128 MiB. No FFmpeg or Pillow required. |
+| JPEG, WebP | Install Pillow in the same Python environment as the server. |
+| MP4, WebM | FFmpeg on PATH with `libx264` or `libvpx-vp9`. Silent, opaque output. Odd dimensions round up to even pixels. |
+| Selection or game assets | Export an active selection as SVG or transparent PNG. `Shift+E` creates a browser-local storyboard, sprite sheet PNG and JSON map, **not** a ZIP of separate images. |
 
-**Requirements.** Python 3.9+ and a modern browser. Starting Studio does not require Rust, Node, npm or Pillow. Optional: install Pillow in a venv with `python3 -m pip install Pillow`; install FFmpeg, Chrome/Chromium or Firefox on your OS; run `python3 backend/svgen.py build-rs` with Rust 1.88+ and Cargo. No runtime downloads. Rebuild old native libraries for paint protocol v3.
-
-Auto prefers a browser for stills; supported geometry-only animation can take the Rust fast path. Missing explicit engines fail visibly. Native and Python rasterizers are not full browsers: built-in ASCII is bitmap text. For non-ASCII use a browser engine with the bundled fonts, or local PNG / SVG. Firefox screenshots flatten to white. Choose Chrome or local PNG for alpha. SVG **import** targets editable base geometry, not external SMIL tracks. External styles, images, patterns, masks, filters, clipping and independent radial focal points may not transfer. Check import warnings and artwork; save projects for editable round-trips.
-
-**Limits.** 32 MiB project input and HTTP request limit, up to 20,000 layers and 400,000 geometry points. Artboard sides up to 20,000. Render sides 1–8192 pixels, ≤24 Mi pixels total, ≤600 seconds, ≤120 fps. Reduce size, shorten the range or split long sequences. The service is same-origin by default; `SVGEN_ALLOWED_ORIGIN` adds one trusted origin. There is no authentication; do not expose it publicly.
+For non-ASCII text use Chrome with the bundled fonts, SVG or local PNG. Explicit **Rust** and **Python raster** engines offer 1–4× sampling per axis (default 2×). At 3840 × 2160, use at most 3×. A rejected 4× request exceeds the 96 Mi sample budget. [Engine choices, dependencies and troubleshooting](docs/RENDERING.md#english)
 
 ## CLI and HTTP
 
+From the source root, in a second terminal:
+
 ```sh
-python3 backend/svgen.py info
 python3 backend/svgen.py engines
-python3 backend/svgen.py validate examples/Eclipse.svg
-python3 backend/svgen.py render examples/Eclipse.svg --engine raster --width 384 --height 216 -f png -o eclipse.png
-python3 backend/svgen.py render examples/Eclipse.svg -f zip --duration 1 --fps 12 --width 384 --height 216 -o frames.zip
-python3 backend/svgen.py render --help
+python3 backend/svgen.py validate examples/Beacon.svg
+python3 backend/svgen.py render examples/Beacon.svg --engine raster --supersample 2 --width 384 --height 216 -f png -o beacon.png
 ```
 
-`render` accepts a file or `-` (stdin). Choose `--engine auto|chrome|firefox|rust|raster`. Toggle logs with `logs on/off`. The JSON API exposes `GET /api/health`, `/api/info`, `/api/engines` and `GET/POST /api/logs`. `POST /api/validate` checks SVG. `POST /api/render` and `/api/export` return synchronous bytes; the latter adds a filename. Async example:
-
-```sh
-BASE=http://127.0.0.1:8090
-ID=$(python3 -c 'import json;print(json.dumps({"svg":open("examples/Eclipse.svg",encoding="utf8").read(),"format":"gif","engine":"raster","width":160,"height":90,"duration":1,"fps":8}))' |
-  curl -fsS -H 'Content-Type: application/json' --data-binary @- "$BASE/api/jobs" |
-  python3 -c 'import sys,json;print(json.load(sys.stdin)["job"]["id"])')
-curl -fsSN "$BASE/api/jobs/$ID/events"
-curl -fsS "$BASE/api/jobs/$ID/result" -o eclipse.gif
-```
-
-`GET /api/jobs` lists jobs, `GET /api/jobs/<id>?summary=1` returns compact progress, `DELETE /api/jobs/<id>` cancels. The client falls back to polling if SSE stalls. Retry failed or cancelled jobs by resubmitting `job.request` from job details. Downloads require a completed result. Up to four workers and 64 live jobs share 128 MiB of SVG request storage and 512 MiB of retained results. Terminal jobs expire within 30 minutes or sooner under pressure. The tab persists only job IDs; refresh restores jobs still retained in the running server. Server shutdown clears them.
+The CLI and local API consume **SVG**, not project JSON. For the optional Rust renderer, install Rust 1.88+ with Cargo and run `python3 backend/svgen.py build-rs`. Rebuild old libraries for **paint protocol v3**, then restart Studio. [Batch rendering, asynchronous jobs and cancellation](docs/RENDERING.md#english)
 
 ## Keyboard
 
-Generated from the [shortcut registry](frontend/js/core/shortcuts.js). Browsers may reserve combinations; use the matching menus or panel controls. Other bindings: `Ctrl+Y` redo, `Backspace` delete, `F1` help, `F3` find layers. Text fields, IMEs and dialogs receive input first. Use `Cmd` instead of `Ctrl` for supported combinations.
+The full list comes from the [same registry as in-app help](frontend/js/core/shortcuts.js). Use the menus if your OS or browser intercepts a key. Text fields, composition and dialogs take priority. Supported Ctrl combinations also accept Cmd.
+
+<details>
+<summary>Show all 76 shortcuts</summary>
 
 <!-- shortcuts:start -->
 
@@ -170,62 +156,28 @@ Key | Action | Key | Action
 
 <!-- shortcuts:end -->
 
+</details>
+
 ## Tests and measurements
 
-Both existing entry points now include the workbench regressions. To time selection lookup independently, run `node frontend/tests/bench-selection.mjs ../previous/Svgen .` with the earlier ZIP extracted outside this checkout. The Node script uses no browser or network; it verifies reverse selection order in each timed sample. The browser suite needs Chromium and Playwright; Pillow and FFmpeg/ffprobe enable additional pixel and video checks. See [the R2 report](docs/R2-ACCEPTANCE-zh.md).
+The [animation acceptance run](docs/R3-ACCEPTANCE-zh.md) recorded 119 frontend checks, 80 Chromium checks and 6 Rust tests passing. The Python pipeline passed 68 checks and skipped the missing-FFmpeg case on a machine with FFmpeg installed. That case was also exercised separately. These are measurements on Linux, not a promise about every device.
 
-```sh
-node frontend/tests/units.mjs
-python3 backend/tests/test_pipeline.py --fast
-cargo test --locked --manifest-path backend/rust/svgen_rs/Cargo.toml
-python3 backend/svgen.py build-rs
-python3 backend/tests/test_pipeline.py
-
-# 1
-python3 backend/svgen.py serve --host 127.0.0.1 --port 8090
-# 2
-SVGEN_URL=http://127.0.0.1:8090 python3 backend/tests/test_studio_ui.py
-python3 backend/tests/bench_studio.py samples.json
-python3 backend/tests/bench_stream.py > memory.json
-node frontend/tests/shortcuts.mjs --write
-```
-
-The browser suite needs Python Playwright, its Chromium browser and Pillow. Full media checks also need FFmpeg, ffprobe, Chrome/Chromium and the compiled Rust library. Measurement scripts use Linux `resource`. Read the [verification notes](docs/ACCEPTANCE-zh.md) for conditions and caveats.
+In one same-machine, seven-pair comparison, a 12-frame Rust GIF with 1,000 rectangles and 10% moving took **170.238 → 66.799 ms** at 320 × 180, median. This is not an estimate for a 4K movie. [Architecture, test commands and all six comparisons](docs/DEVELOPMENT.md#english)
 
 ## HarmonyOS Sans font compliance
 
-The HarmonyOS Sans Fonts License Agreement (© 2021 Huawei Device Co., Ltd.,
-full text in `frontend/fonts/Huawei_HarmonyOS_Sans_License.txt`) grants a
-royalty-free, worldwide license to *use, copy, merge, embed, bundle,
-redistribute and/or sell **unmodified** copies … with any software except for
-fonts software*, subject to conditions we satisfy as follows:
+This software uses **HarmonyOS Sans SC**, © 2021 Huawei Device Co., Ltd. The original, unmodified TTFs are bundled with the software, not distributed separately. Retain [NOTICE](NOTICE) and the [complete font agreement](frontend/fonts/Huawei_HarmonyOS_Sans_License.txt). HarmonyOS is a trademark of Huawei Device Co., Ltd.
 
-| Agreement condition | How it is met |
-| --- | --- |
-| **Prominent notice that HarmonyOS Sans Fonts are used** | Persistent notice in the status bar; full notice + license reference in the About panel (`?` / F1); `NOTICE` file in the repo; section in both READMEs |
-| **No modifications to the fonts** | The bundled TTFs are the official files, byte-for-byte (SHA-256 verified). No conversion (no WOFF2), no subsetting, no edits |
-| **No stand-alone redistribution / sale** | Fonts are bundled only inside this software; never sold or distributed standalone |
-| **Retain the copyright notice and the Agreement** | The verbatim, complete Agreement ships beside the fonts; the © 2021 Huawei copyright notice is retained |
+<details>
+<summary>Bundled font checksums (SHA-256)</summary>
 
-Bundled font checksums (SHA-256, matching the officially distributed files):
-
-```
-frontend/fonts/HarmonyOS_SansSC_Regular.ttf   984CF609545ACEE8EF060780FB70FC3099B058C0553416331B6E863FDF7C26FA
-frontend/fonts/HarmonyOS_SansSC_Bold.ttf      C215D8AB1CB6709FEC2E063F8213E9AF86D7587D345B56325E36B67D6B947D98
-frontend/fonts/Huawei_HarmonyOS_Sans_License.txt  (identical to the official Agreement text)
+```text
+C215D8AB1CB6709FEC2E063F8213E9AF86D7587D345B56325E36B67D6B947D98  frontend/fonts/HarmonyOS_SansSC_Bold.ttf
+984CF609545ACEE8EF060780FB70FC3099B058C0553416331B6E863FDF7C26FA  frontend/fonts/HarmonyOS_SansSC_Regular.ttf
 ```
 
-*HarmonyOS is a trademark of Huawei Device Co., Ltd.*
-
----
+</details>
 
 ## License
 
-[MIT](LICENSE) — text fetched from the canonical
-[Open Source Initiative](https://opensource.org/license/mit) /
-[SPDX MIT](https://spdx.org/licenses/MIT.html) sources.
-Copyright (c) 2026 SVGen Studio contributors.
-
----
-
-**[中文文档](README_zh.md) · English**
+[MIT](LICENSE) · Copyright (c) 2026 SVGen Studio contributors. The font agreement above applies separately.
