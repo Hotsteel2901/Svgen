@@ -1,3 +1,4 @@
+import { keys as bindings } from "../core/shortcuts.js";
 /**
  * Input capture.
  *
@@ -21,21 +22,16 @@ import { openCanvasMenu } from "./contextmenu.js";
  * would be a lie in the docs.
  */
 const BLOCKED_COMBOS = new Set([
-  "p", // print
-  "f", // find
-  "g", // find next
-  "h", // history
-  "j", // downloads
-  "u", // view source
-  "b", // bookmarks bar — also our brush shortcut, so it must be ours
-  "e", // search
-  "k", // search
-  "d", // bookmark; also duplicate
-  "o", // open file (we handle it)
-  "s", // save page (we handle it)
+  "p", // project menu
+  "f", // find layer
+  "g", // group
+  "e", // export
+  "d", // duplicate
+  "o", // open/import
+  "s", // save
 ]);
 
-const BLOCKED_BARE = new Set(["F3", "F7", "F10"]);
+const BLOCKED_BARE = new Set(["F3"]);
 
 export function installInputCapture(app, shell) {
   const inside = (target) => !!target && shell.contains(target);
@@ -65,10 +61,11 @@ export function installInputCapture(app, shell) {
   window.addEventListener(
     "keydown",
     (evt) => {
+      if (evt.isComposing || evt.keyCode === 229) return;
       const target = evt.target;
       const inApp =
         inside(target) || target === document.body || target === document.documentElement;
-      if (!inApp) return;
+      if (!inApp || isTextField(target)) return;
 
       if (BLOCKED_BARE.has(evt.key)) {
         evt.preventDefault();
@@ -79,16 +76,7 @@ export function installInputCapture(app, shell) {
       const lower = evt.key.toLowerCase();
       if (!BLOCKED_COMBOS.has(lower)) return;
 
-      // Copy / paste / cut / select-all / save / open must go to a live text
-      // field when one has focus — that is the browser doing its job, not
-      // stealing input.
-      const typing = isTextField(target);
-      const clipboardish = lower === "c" || lower === "v" || lower === "x" || lower === "a";
-      if (typing && (clipboardish || lower === "s" || lower === "o")) return;
-
-      // Stop the browser's own UI (print, find, history, downloads, bookmarks,
-      // view-source). The event still propagates, so the studio's own handler
-      // for the same combination runs afterwards.
+      // Leave unrelated browser shortcuts and native text editing alone.
       evt.preventDefault();
     },
     true
@@ -141,7 +129,7 @@ export function installInputCapture(app, shell) {
   // instead of nudging the selection. Hand focus back to the shell.
   shell.addEventListener("click", (evt) => {
     const el = evt.target.closest("button");
-    if (el && !el.dataset.keepFocus) el.blur();
+    if (el && evt.detail && !el.dataset.keepFocus) el.blur();
   });
 
   // The shell itself is the keyboard target, so tools work without clicking
@@ -244,7 +232,7 @@ function insertIntoField(field, text) {
   const next = field.value.slice(0, start) + text + field.value.slice(end);
   field.value = next;
   const pos = start + text.length;
-  field.setSelectionRange?.(pos, pos);
+  if (field.selectionStart != null) field.setSelectionRange?.(pos, pos);
   field.dispatchEvent(new Event("input", { bubbles: true }));
   field.dispatchEvent(new Event("change", { bubbles: true }));
 }
@@ -258,15 +246,15 @@ function openSurfaceMenu(app, evt) {
   menu(
     [
       { header: true, label: t("ctx.app") },
-      { label: t("edit.undo"), icon: "undo", shortcut: "Ctrl+Z", disabled: !app.history.canUndo, onClick: () => app.undo() },
-      { label: t("edit.redo"), icon: "redo", shortcut: "Ctrl+Shift+Z", disabled: !app.history.canRedo, onClick: () => app.redo() },
+      { label: t("edit.undo"), icon: "undo", shortcut: bindings["edit.undo"], disabled: !app.history.canUndo, onClick: () => app.undo() },
+      { label: t("edit.redo"), icon: "redo", shortcut: bindings["edit.redo"], disabled: !app.history.canRedo, onClick: () => app.redo() },
       { separator: true },
-      { label: t("edit.copy"), icon: "copy", shortcut: "Ctrl+C", disabled: !doc.selection.length, onClick: () => app.copySelection() },
-      { label: t("edit.paste"), icon: "file", shortcut: "Ctrl+V", disabled: !app.hasClipboard(), onClick: () => app.paste() },
-      { label: t("edit.duplicate"), icon: "duplicate", shortcut: "Ctrl+D", disabled: !doc.selection.length, onClick: () => app.duplicateSelection() },
+      { label: t("edit.copy"), icon: "copy", shortcut: bindings["edit.copy"], disabled: !doc.selection.length, onClick: () => app.copySelection() },
+      { label: t("edit.paste"), icon: "file", shortcut: bindings["edit.paste"], disabled: !app.hasClipboard(), onClick: () => app.paste() },
+      { label: t("edit.duplicate"), icon: "duplicate", shortcut: bindings["edit.duplicate"], disabled: !doc.selection.length, onClick: () => app.duplicateSelection() },
       { label: t("edit.delete"), icon: "trash", shortcut: "Del", danger: true, disabled: !doc.selection.length, onClick: () => app.deleteSelection() },
       { separator: true },
-      { label: t("edit.selectAll"), icon: "group", shortcut: "Ctrl+A", onClick: () => app.selectAll() },
+      { label: t("edit.selectAll"), icon: "group", shortcut: bindings["edit.selectAll"], onClick: () => app.selectAll() },
       { label: t("edit.deselect"), icon: "x", disabled: !doc.selection.length, onClick: () => app.scene.clearSelection() },
       { separator: true },
       { label: t("view.zoomFit"), icon: "fit", shortcut: "Shift+1", onClick: () => app.stage.fit() },

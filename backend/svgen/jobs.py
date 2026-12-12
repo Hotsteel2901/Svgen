@@ -8,16 +8,18 @@ a cancellation event, and the finished bytes held in memory until they expire.
 Deliberately dependency-free — `threading` and `queue` only.
 """
 
+import sys
 import threading
 import time
 import uuid
 
-from .logs import log
 from . import renderer
+from .logs import log
 
 JOB_TTL = 30 * 60          # seconds a finished job (and its bytes) is kept
 MAX_JOBS = 64
 MAX_WORKERS = 4
+REQUEST_BYTE_LIMIT = 128 * 1024**2  # SVG storage shared by active and retryable jobs
 RESULT_BYTE_LIMIT = 512 * 1024 * 1024   # refuse to buffer anything larger
 
 QUEUED = "queued"
@@ -30,14 +32,31 @@ TERMINAL = (DONE, ERROR, CANCELLED)
 
 class Job:
     __slots__ = (
-        "id", "request", "state", "stage", "done", "total", "message",
-        "error", "result", "filename", "mime", "created", "started",
-        "finished", "cancel_event", "_listeners", "_lock",
+        "_listeners",
+        "_lock",
+        "cancel_event",
+        "created",
+        "done",
+        "engines",
+        "error",
+        "filename",
+        "finished",
+        "id",
+        "message",
+        "mime",
+        "request",
+        "request_bytes",
+        "result",
+        "stage",
+        "started",
+        "state",
+        "total",
     )
 
     def __init__(self, request):
         self.id = uuid.uuid4().hex[:16]
         self.request = request
+        self.request_bytes = sys.getsizeof(request.get('svg', ''))
         self.state = QUEUED
         self.stage = "queued"
         self.done = 0
@@ -51,6 +70,7 @@ class Job:
         self.started = None
         self.finished = None
         self.cancel_event = threading.Event()
+        self.engines = []
         self._listeners = []
         self._lock = threading.Lock()
 
@@ -65,20 +85,33 @@ class Job:
             self.total = int(total)
         self._notify()
 
+    def record_engine(self, name):
+        with self._lock:
+            if name not in self.engines:
+                self.engines.append(name)
+
     def finish(self, data, filename, mime):
         with self._lock:
-            self.result = data
-            self.filename = filename
-            self.mime = mime
-            self.state = DONE
-            self.stage = "done"
-            self.done = self.total or 1
-            self.total = self.total or 1
-            self.finished = time.time()
+            if self.state in TERMINAL:
+                return
+            if self.cancel_event.is_set():
+                self.state = self.stage = CANCELLED
+                self.finished = time.time()
+            else:
+                self.result = data
+                self.filename = filename
+                self.mime = mime
+                self.state = DONE
+                self.stage = "done"
+                self.done = self.total or 1
+                self.total = self.total or 1
+                self.finished = time.time()
         self._notify()
 
     def fail(self, message):
         with self._lock:
+            if self.state in TERMINAL:
+                return
             self.error = message
             self.state = CANCELLED if self.cancel_event.is_set() else ERROR
             self.stage = self.state
@@ -86,8 +119,10 @@ class Job:
         self._notify()
 
     def cancel(self):
-        self.cancel_event.set()
         with self._lock:
+            if self.state in TERMINAL or self.cancel_event.is_set():
+                return
+            self.cancel_event.set()
             if self.state == QUEUED:
                 self.state = CANCELLED
                 self.stage = CANCELLED
@@ -114,6 +149,11 @@ class Job:
         with self._lock:
             out = {
                 "id": self.id,
+                "requested_engine": self.request.get("engine", "auto"),
+                "supersample": self.request.get("supersample", 2),
+                "engine": " + ".join(self.engines) or None,
+                "effective_fps": min(self.request.get("fps") or 30, 50 if self.request.get("format") == "gif" else 120),
+                "expires": self.finished + JOB_TTL if self.finished else None,
                 "state": self.state,
                 "stage": self.stage,
                 "done": self.done,
@@ -151,8 +191,10 @@ class Job:
         for fn in listeners:
             try:
                 fn(self)
-            except Exception:
-                pass
+            except Exception as exc:
+                # UI subscribers are independent, and a disconnected client
+                # must never kill a worker or prevent other progress updates.
+                log.debug(f"Job subscriber failed: {type(exc).__name__}")
 
 
 class JobManager:
@@ -173,6 +215,23 @@ class JobManager:
     def submit(self, request):
         job = Job(request)
         with self._idle:
+            self._reap_locked()
+            if self._stopping or sum(not j.terminal for j in self._jobs.values()) >= MAX_JOBS:
+                raise renderer.RenderError("Render queue full; wait or cancel a job and retry")
+            # Older retryable snapshots may be released. Never evict a live
+            # job to make room, or discard any snapshots for a rejected job.
+            needed = job.request_bytes + sum(j.request_bytes for j in self._jobs.values())
+            if needed > REQUEST_BYTE_LIMIT:
+                candidates = sorted((j for j in self._jobs.values() if j.terminal),
+                                    key=lambda j: j.finished or j.created)
+                if needed - sum(j.request_bytes for j in candidates) > REQUEST_BYTE_LIMIT:
+                    raise renderer.RenderError("Render queue memory limit; wait or submit a smaller SVG")
+                for old in candidates:
+                    if needed <= REQUEST_BYTE_LIMIT:
+                        break
+                    self._order.remove(old.id)
+                    self._jobs.pop(old.id)
+                    needed -= old.request_bytes
             self._jobs[job.id] = job
             self._order.append(job.id)
             self._queue.append(job)
@@ -183,10 +242,12 @@ class JobManager:
 
     def get(self, job_id):
         with self._lock:
+            self._reap_locked()
             return self._jobs.get(job_id)
 
     def list(self):
         with self._lock:
+            self._reap_locked()
             return [self._jobs[j].to_dict() for j in self._order if j in self._jobs]
 
     def cancel(self, job_id):
@@ -194,14 +255,18 @@ class JobManager:
         if not job:
             return False
         job.cancel()
+        with self._lock:
+            if job in self._queue:
+                self._queue.remove(job)
         return True
 
     def shutdown(self):
         with self._idle:
             self._stopping = True
-            for job in list(self._jobs.values()):
-                job.cancel()
+            pending = list(self._jobs.values())
             self._idle.notify_all()
+        for job in pending:
+            job.cancel()
 
     def _reap_locked(self):
         """Drop finished jobs whose results have expired, and enforce MAX_JOBS."""
@@ -214,6 +279,20 @@ class JobManager:
             if job.terminal and job.finished and now - job.finished > JOB_TTL:
                 self._jobs.pop(jid, None)
                 self._order.remove(jid)
+        self._queue[:] = [j for j in self._queue if not j.terminal and j.id in self._jobs]
+        # A long render may finish after a much newer submission: keep the
+        # most recently completed result, not just the last submission.
+        retained = 0
+        recent = sorted(self._order, key=lambda jid: self._jobs[jid].finished or 0,
+                        reverse=True)
+        for jid in recent:
+            current = self._jobs[jid]
+            if current.result:
+                if retained + len(current.result) > RESULT_BYTE_LIMIT:
+                    self._order.remove(jid)
+                    self._jobs.pop(jid, None)
+                else:
+                    retained += len(current.result)
         while len(self._order) > MAX_JOBS:
             for jid in list(self._order):
                 job = self._jobs.get(jid)
@@ -229,7 +308,8 @@ class JobManager:
         while True:
             with self._idle:
                 while not self._queue and not self._stopping:
-                    self._idle.wait(timeout=1.0)
+                    self._idle.wait(timeout=5.0)
+                    self._reap_locked()
                 if self._stopping and not self._queue:
                     return
                 job = self._queue.pop(0) if self._queue else None
@@ -237,8 +317,13 @@ class JobManager:
                 continue
             if job.cancelled:
                 job.fail("cancelled")
+                del job
                 continue
             self._run(job)
+            # An idle worker must not pin the last large, expired result.
+            del job
+            with self._lock:
+                self._reap_locked()
 
     def _run(self, job):
         req = job.request
@@ -255,8 +340,10 @@ class JobManager:
                 background=req.get("background"),
                 engine=req.get("engine", "auto"),
                 quality=req.get("quality"),
+                supersample=req.get("supersample", 2),
                 progress=lambda stage, done=0, total=0: job.set_progress(stage, done, total),
-                cancel=job.cancelled,
+                cancel=job.cancel_event.is_set,
+                selected=job.record_engine,
             )
         except renderer.Cancelled:
             job.fail("cancelled")
@@ -266,7 +353,7 @@ class JobManager:
             job.fail(str(exc))
             log.warn("job %s failed: %s" % (job.id, exc))
             return
-        except Exception as exc:  # noqa: BLE001 — never let a worker die
+        except Exception as exc:
             import traceback
 
             log.error("job %s crashed: %s\n%s" % (job.id, exc, traceback.format_exc()))
@@ -297,6 +384,7 @@ MIME_BY_EXT = {
     "gif": "image/gif",
     "mp4": "video/mp4",
     "webm": "video/webm",
+    "zip": "application/zip",
     "svg": "image/svg+xml",
 }
 

@@ -1,3 +1,6 @@
+import { limitDrawing, onStage, skinOptions } from "./exposure.js";
+import { normalizeLibrary, reconcileSymbols } from "./symbols.js";
+import { recipe } from "./figures.js";
 /**
  * The scene document and its store.
  *
@@ -6,13 +9,14 @@
  * gestures that collapse into a single undo step).
  */
 
+import { isolateGroups } from "./arrange.js";
 import { Emitter } from "./emitter.js";
 import { uid, deepClone, clamp } from "./util.js";
 import { sampleTrack, putKey, removeKeyAt, keyAt, isAnimated, shiftKeys } from "./anim.js";
 import { createElement, ANIMATABLE } from "./elements.js";
 
 export const SCENE_FORMAT = "svgen.scene";
-export const SCENE_VERSION = 2;
+export const SCENE_VERSION = 3;
 
 export class Scene extends Emitter {
   constructor(doc) {
@@ -42,7 +46,12 @@ export class Scene extends Emitter {
   }
 
   selectedElements() {
-    return this.doc.selection.map((id) => this.element(id)).filter(Boolean);
+    const ids = this.doc.selection;
+    if (ids.length < 8) return ids.map((id) => this.element(id)).filter(Boolean);
+    // Preserve the user's ordering without rescanning the entire document
+    // for every selected layer (e.g. Select All on an imported SVG).
+    const byId = new Map(this.doc.elements.map((el) => [el.id, el]));
+    return ids.map((id) => byId.get(id)).filter(Boolean);
   }
 
   /** The element the inspector edits (first selected). */
@@ -92,8 +101,19 @@ export class Scene extends Emitter {
    * one history entry labelled `label` is recorded.
    */
   mutate(label, fn) {
+    // A discrete edit must never steal the baseline of a still-open gesture.
+    if (this._liveSnapshot !== null) this.commit("edit");
     const before = this.snapshot();
-    const result = fn(this.doc);
+    let result;
+    try {
+      result = fn(this.doc);
+      reconcileSymbols(this.doc);
+    } catch (error) {
+      this.doc = JSON.parse(before);
+      this.bump();
+      this.emit("change", {kind:"cancel"});
+      throw error;
+    }
     const after = this.snapshot();
     if (after === before) return result;
     this.emit("history", { label, doc: after, before });
@@ -107,7 +127,7 @@ export class Scene extends Emitter {
    * Nested calls are reference-counted so composite gestures work.
    */
   live(fn) {
-    if (this._liveDepth === 0) this._liveSnapshot = this.snapshot();
+    if (this._liveSnapshot === null) this._liveSnapshot = this.snapshot();
     this._liveDepth += 1;
     try {
       const result = fn ? fn(this.doc) : undefined;
@@ -125,6 +145,15 @@ export class Scene extends Emitter {
     const before = this._liveSnapshot;
     this._liveSnapshot = null;
     if (!before) return false;
+    try {
+      reconcileSymbols(this.doc);
+    } catch (error) {
+      this.doc=JSON.parse(before);
+      this.bump();
+      this.emit("change",{kind:"cancel"});
+      this.emit("warning",error.message);
+      return false;
+    }
     const after = this.snapshot();
     if (after === before) return false;
     this.emit("history", { label, doc: after, before });
@@ -143,8 +172,15 @@ export class Scene extends Emitter {
     }
   }
 
-  restore(doc) {
-    this.doc = normalizeDocument(JSON.parse(doc));
+  /** A string produced here by snapshot() is already normalized live data.
+   * Import migrations may rename, round or reshape editable nodes: never
+   * apply them again to an undo/redo entry. External projects retain the
+   * validated migration path. */
+  restore(doc, { historySnapshot = false } = {}) {
+    this._liveSnapshot = null;
+    this._liveDepth = 0;
+    const parsed = JSON.parse(doc);
+    this.doc = historySnapshot ? parsed : normalizeDocument(parsed);
     this.bump();
     this.emit("change", { kind: "restore" });
   }
@@ -168,6 +204,8 @@ export class Scene extends Emitter {
   add(el, { select = true, label = "add" } = {}) {
     const element = el.type ? el : createElement(el);
     this.mutate(label, (doc) => {
+      if (this.inkSpan && (label==="draw" || label.startsWith("figure:") || label==="symbol-place"))
+        limitDrawing(element,doc,this.inkSpan);
       doc.elements.push(element);
       if (select) doc.selection = [element.id];
     });
@@ -177,6 +215,11 @@ export class Scene extends Emitter {
   addMany(elements, { select = true, label = "add-many" } = {}) {
     if (!elements.length) return [];
     this.mutate(label, (doc) => {
+      // A clipboard from another project is ordinary artwork, not a
+      // dangling library reference or a way to replace an unrelated master.
+      const defs=new Map((doc.symbols||[]).map(d=>[d.id,d]));
+      for(const item of elements)if(item.symbolId && (!defs.has(item.symbolId) ||
+        (label!=="duplicate" && label!=="array" && label!=="paste")))delete item.symbolId;
       doc.elements.push(...elements);
       if (select) doc.selection = elements.map((e) => e.id);
     });
@@ -184,7 +227,7 @@ export class Scene extends Emitter {
   }
 
   remove(ids, label = "delete") {
-    const set = new Set(Array.isArray(ids) ? ids : [ids]);
+    const set = new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => !this.element(id)?.locked));
     if (!set.size) return 0;
     let removed = 0;
     this.mutate(label, (doc) => {
@@ -196,18 +239,25 @@ export class Scene extends Emitter {
     return removed;
   }
 
-  duplicate(ids) {
-    const sources = (Array.isArray(ids) ? ids : [ids]).map((id) => this.element(id)).filter(Boolean);
+  duplicate(ids, validate) {
+    const selection = new Set(Array.isArray(ids) ? ids : [ids]);
+    // The order you clicked layers is not their paint order.
+    const sources = this.elements.filter(el=>selection.has(el.id) && !el.locked);
     if (!sources.length) return [];
+    const taken = new Set(this.elements.map(el=>el.name));
+    const cursors = new Map();
     const copies = sources.map((src) => {
       const copy = deepClone(toPlain(src));
       copy.id = uid(copy.type);
       copy.x += 24;
       copy.y += 24;
-      copy.name = nextCopyName(this.doc.elements, src);
+      for (const prop of ["x", "y"]) for (const key of copy.keys[prop] || []) key.v += 24;
+      copy.name = nextCopyName(taken, src, cursors);
+      taken.add(copy.name);
       return copy;
     });
-    return this.addMany(copies, { label: "duplicate" });
+    validate?.(this, copies);
+    return this.addMany(isolateGroups(copies), { label: "duplicate" });
   }
 
   /** Apply a patch to every selected element (or an explicit list). */
@@ -232,7 +282,7 @@ export class Scene extends Emitter {
   reorder(id, toIndex, label = "reorder") {
     this.mutate(label, (doc) => {
       const from = doc.elements.findIndex((e) => e.id === id);
-      if (from < 0) return;
+      if (from < 0 || doc.elements[from].locked) return;
       const to = clamp(toIndex, 0, doc.elements.length - 1);
       if (from === to) return;
       const [el] = doc.elements.splice(from, 1);
@@ -241,9 +291,15 @@ export class Scene extends Emitter {
   }
 
   reorderMany(ids, delta, label = "reorder") {
-    const set = new Set(Array.isArray(ids) ? ids : [ids]);
+    const set = new Set((Array.isArray(ids) ? ids : [ids]).filter((id) => !this.element(id)?.locked));
     if (!set.size) return;
     this.mutate(label, (doc) => {
+      if (Math.abs(delta)===Infinity) {
+        const active=doc.elements.filter(el=>set.has(el.id));
+        const rest=doc.elements.filter(el=>!set.has(el.id));
+        doc.elements=delta>0 ? [...rest,...active] : [...active,...rest];
+        return;
+      }
       if (delta > 0) {
         for (let i = doc.elements.length - 2; i >= 0; i--) {
           if (set.has(doc.elements[i].id) && !set.has(doc.elements[i + 1].id)) {
@@ -286,7 +342,7 @@ export class Scene extends Emitter {
   }
 
   selectAll() {
-    this.select(this.doc.elements.filter((e) => !e.locked && e.visible).map((e) => e.id));
+    this.select(this.doc.elements.filter((e) => !e.locked && onStage(e,this.time)).map((e) => e.id));
   }
 
   clearSelection() {
@@ -297,7 +353,7 @@ export class Scene extends Emitter {
 
   setKey(elementId, prop, t, value, ease = "linear", label = "keyframe") {
     const el = this.element(elementId);
-    if (!el) return null;
+    if (!el || el.locked) return null;
     let key = null;
     this.mutate(label, () => {
       if (!el.keys[prop]) el.keys[prop] = [];
@@ -309,7 +365,7 @@ export class Scene extends Emitter {
   /** Toggle a keyframe for `prop` at time t, seeding it with the live value. */
   toggleKey(elementId, prop, t) {
     const el = this.element(elementId);
-    if (!el) return false;
+    if (!el || el.locked) return false;
     const existing = keyAt(el.keys[prop], t);
     if (existing) {
       this.mutate("keyframe-remove", () => removeKeyAt(el.keys[prop], t));
@@ -325,13 +381,13 @@ export class Scene extends Emitter {
 
   removeKey(elementId, prop, t) {
     const el = this.element(elementId);
-    if (!el) return;
+    if (!el || el.locked) return;
     this.mutate("keyframe-remove", () => removeKeyAt(el.keys[prop], t));
   }
 
   moveKey(elementId, prop, fromT, toT, label = "keyframe-move") {
     const el = this.element(elementId);
-    if (!el || !el.keys[prop]) return;
+    if (!el || el.locked || !el.keys[prop]) return;
     this.mutate(label, () => {
       const k = keyAt(el.keys[prop], fromT);
       if (!k) return;
@@ -344,7 +400,7 @@ export class Scene extends Emitter {
 
   setKeyValue(elementId, prop, t, value, label = "keyframe-value") {
     const el = this.element(elementId);
-    if (!el) return;
+    if (!el || el.locked) return;
     this.mutate(label, () => {
       const k = keyAt(el.keys[prop], t);
       if (k) k.v = value;
@@ -354,7 +410,7 @@ export class Scene extends Emitter {
 
   setKeyEase(elementId, prop, t, ease, bez) {
     const el = this.element(elementId);
-    if (!el) return;
+    if (!el || el.locked) return;
     this.mutate("keyframe-ease", () => {
       const k = keyAt(el.keys[prop], t);
       if (!k) return;
@@ -366,7 +422,7 @@ export class Scene extends Emitter {
 
   setTrackEase(elementId, prop, ease) {
     const el = this.element(elementId);
-    if (!el || !el.keys[prop]) return;
+    if (!el || el.locked || !el.keys[prop]) return;
     this.mutate("track-ease", () => {
       for (const k of el.keys[prop]) {
         k.e = ease;
@@ -377,7 +433,7 @@ export class Scene extends Emitter {
 
   clearKeys(elementId, prop) {
     const el = this.element(elementId);
-    if (!el) return;
+    if (!el || el.locked) return;
     this.mutate("keys-clear", () => {
       if (prop) delete el.keys[prop];
       else el.keys = {};
@@ -391,14 +447,28 @@ export class Scene extends Emitter {
 
   shiftAllKeys(dt) {
     this.mutate("keys-shift", (doc) => {
-      for (const el of doc.elements) shiftKeys(el.keys, dt);
+      for (const el of doc.elements) {
+        if (el.locked) continue;
+        if (!Number.isFinite(dt) || [el.cels, ...Object.values(el.keys)].some(a => (a?.at(-1)?.t ?? 0) + dt > 600))
+          throw new RangeError("600 s limit / 工程最长 600 秒");
+        shiftKeys(el.keys, dt);
+        if (el.cels?.length) {
+          shiftKeys({ exposure:el.cels }, dt);
+          // When shifting through zero, the most recent event wins.
+          el.cels=el.cels.filter((cel,i,a)=>!a[i+1]||a[i+1].t-cel.t>1e-7);
+        }
+      }
     });
   }
 
   /* ------------------------------------------------------------ canvas */
 
   setCanvas(patch, label = "canvas") {
-    this.mutate(label, (doc) => Object.assign(doc.canvas, patch));
+    this.mutate(label, (doc) => {
+      Object.assign(doc.canvas, patch);
+      doc.time = clamp(doc.time,0,doc.canvas.duration);
+      if (doc.range && doc.range[1] > doc.canvas.duration) doc.range = null;
+    });
   }
 
   /* ------------------------------------------------------------ document */
@@ -411,6 +481,7 @@ export class Scene extends Emitter {
   }
 
   reset() {
+    this.cancel();
     this.doc = blankDocument();
     this.bump();
     this.emit("selection", this.doc.selection);
@@ -424,7 +495,7 @@ export class Scene extends Emitter {
 
 /* ---------------------------------------------------------------- helpers */
 
-const round = (v) => Math.round(v * 1000) / 1000;
+const round = (v) => Math.round(v * 1e6) / 1e6;
 
 function sameArray(a, b) {
   return a.length === b.length && a.every((v, i) => v === b[i]);
@@ -440,11 +511,11 @@ export function toPlain(el) {
   return JSON.parse(JSON.stringify(el, skipPrivate));
 }
 
-function nextCopyName(elements, src) {
+function nextCopyName(taken, src, cursors) {
   const base = (src.name || src.type).replace(/\s+\d+$/, "");
-  let n = 2;
-  const taken = new Set(elements.map((e) => e.name));
+  let n = cursors.get(base) ?? 2;
   while (taken.has(`${base} ${n}`)) n += 1;
+  cursors.set(base, n + 1);
   return `${base} ${n}`;
 }
 
@@ -466,12 +537,18 @@ export function blankDocument() {
     loop: true,
     onion: false,
     snap: true,
+    timeSnap: true,
+    guides: true,
+    guideLines: [],
+    showGuides: true,
+    markers: [],
+    range: null,
     grid: 20,
     showGrid: false,
   };
 }
 
-/** Coerce any historical / partial document into the v2 shape. */
+/** Coerce any historical / partial document into the v3 shape. */
 export function normalizeDocument(raw) {
   const base = blankDocument();
   if (!raw || typeof raw !== "object") return base;
@@ -485,22 +562,35 @@ export function normalizeDocument(raw) {
     height: positive(canvas.height, raw.height, 720),
     background: normalizeBackground(canvas.background ?? raw.bgColor ?? null),
     fps: clamp(Math.round(canvas.fps ?? raw.fps ?? 30) || 30, 1, 120),
-    duration: Math.max(0.05, Number(canvas.duration ?? raw.duration ?? 3) || 3),
+    duration: clamp(Number(canvas.duration ?? raw.duration ?? 3) || 3, .05, 600),
   };
 
   doc.loop = raw.loop !== false;
   doc.onion = !!raw.onion;
+  if(raw.skin)doc.skin=skinOptions(raw.skin);
+  if(raw.motionTrail)doc.motionTrail=true;
   doc.snap = raw.snap !== false;
+  doc.timeSnap = raw.timeSnap !== false;
+  doc.guides = raw.guides !== false;
+  doc.showGuides = raw.showGuides !== false;
+  doc.guideLines = (raw.guideLines || []).map(g=>({axis:g.axis, at:+g.at}));
+  doc.markers = (raw.markers || []).map(m=>({at:+m.at, name:m.name})).sort((a,b)=>a.at-b.at);
+  if (Array.isArray(raw.range) && raw.range.length === 2 && raw.range.every(Number.isFinite)) {
+    const [start,end] = raw.range.map(n=>clamp(n,0,doc.canvas.duration));
+    if (end > start) doc.range = [start,end];
+  }
   doc.grid = clamp(Number(raw.grid) || 20, 1, 500);
   doc.showGrid = !!raw.showGrid;
   doc.time = clamp(Number(raw.time) || 0, 0, doc.canvas.duration);
 
   const source = Array.isArray(raw.elements) ? raw.elements : Array.isArray(raw.layers) ? raw.layers : [];
   doc.elements = source.map((e) => normalizeElement(e)).filter(Boolean);
+  normalizeLibrary(doc,raw,normalizeElement);
+  if(!doc.symbols?.length)for(const el of doc.elements)delete el.symbolId;
 
   const ids = new Set(doc.elements.map((e) => e.id));
   const selection = Array.isArray(raw.selection) ? raw.selection : raw.selectedId ? [raw.selectedId] : [];
-  doc.selection = selection.filter((id) => ids.has(id));
+  doc.selection = [...new Set(selection.filter((id) => ids.has(id)))];
 
   return doc;
 }
@@ -571,7 +661,39 @@ function normalizeElement(raw) {
   el.strokeCap = ["butt", "round", "square"].includes(raw.strokeCap) ? raw.strokeCap : el.strokeCap;
   el.strokeJoin = ["miter", "round", "bevel"].includes(raw.strokeJoin) ? raw.strokeJoin : el.strokeJoin;
   el.dash = Math.max(0, finite(raw.dash, 0));
+  el.dashOffset = finite(raw.dashOffset, 0);
 
+  el.fillRule = raw.fillRule === "evenodd" ? "evenodd" : "nonzero";
+  el.fillOpacity = clamp(finite(raw.fillOpacity,1),0,1);
+  el.strokeOpacity = clamp(finite(raw.strokeOpacity,1),0,1);
+  el.group = typeof raw.group === "string" && raw.group ? raw.group : null;
+  el.groupName = typeof raw.groupName === "string" ? raw.groupName : "";
+  if (Array.isArray(raw.dashArray) && raw.dashArray.length && raw.dashArray.every(n=>Number.isFinite(n)&&n>=0)) {
+    el.dashArray = raw.dashArray.slice();
+  }
+  el.skew = finite(raw.skew,0);
+  for (const channel of ["gradient","strokeGradient"]) {
+    const g = raw[channel];
+    if (!g) continue;
+    el[channel] = {
+      type:g.type,
+      x1:+g.x1, y1:+g.y1, x2:+g.x2, y2:+g.y2,
+      matrix:g.matrix?.map(Number) ?? [1,0,0,1,0,0],
+      spread:["pad","repeat","reflect"].includes(g.spread) ? g.spread : "pad",
+      stops:g.stops.map(k => ({color:k.color,offset:+k.offset,opacity:+k.opacity})).sort((a,b)=>a.offset-b.offset),
+    };
+  }
+  if (Array.isArray(raw.contours)) {
+    el.contours = raw.contours.map(c => ({closed:!!c.closed, nodes:c.nodes.map(n => ({
+      x:+n.x, y:+n.y, in:n.in?.map(Number), out:n.out?.map(Number), smooth:!!n.smooth,
+    }))}));
+  }
+  if (raw.figure && el.type==="path" && el.contours?.length) {
+    const f=raw.figure;
+    el.figure=recipe(f.kind, f.params, f.width, f.height);
+  }
+  if(Array.isArray(raw.cels)) el.cels=raw.cels.map(k=>({t:+k.t,blank:!!k.blank}));
+  if(typeof raw.symbolId==="string" && raw.symbolId)el.symbolId=raw.symbolId;
   el.keys = normalizeKeys(raw.keys);
 
   return el;

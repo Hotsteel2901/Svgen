@@ -1,3 +1,4 @@
+import { keys as bindings } from "../core/shortcuts.js";
 /**
  * Canvas context menu.
  *
@@ -50,16 +51,16 @@ export function openCanvasMenu(app, evt, pointer, info = {}) {
   }
 
   items.push(
-    { label: t("edit.undo"), icon: "undo", shortcut: "Ctrl+Z", disabled: !app.history.canUndo, onClick: () => app.undo() },
-    { label: t("edit.redo"), icon: "redo", shortcut: "Ctrl+Shift+Z", disabled: !app.history.canRedo, onClick: () => app.redo() },
+    { label: t("edit.undo"), icon: "undo", shortcut: bindings["edit.undo"], disabled: !app.history.canUndo, onClick: () => app.undo() },
+    { label: t("edit.redo"), icon: "redo", shortcut: bindings["edit.redo"], disabled: !app.history.canRedo, onClick: () => app.redo() },
     { separator: true }
   );
 
   if (has) {
     items.push(
-      { label: t("edit.copy"), icon: "copy", shortcut: "Ctrl+C", onClick: () => app.copySelection() },
-      { label: t("edit.paste"), icon: "file", shortcut: "Ctrl+V", onClick: () => app.paste() },
-      { label: t("edit.duplicate"), icon: "duplicate", shortcut: "Ctrl+D", onClick: () => app.duplicateSelection() },
+      { label: t("edit.copy"), icon: "copy", shortcut: bindings["edit.copy"], onClick: () => app.copySelection() },
+      { label: t("edit.paste"), icon: "file", shortcut: bindings["edit.paste"], onClick: () => app.paste() },
+      { label: t("edit.duplicate"), icon: "duplicate", shortcut: bindings["edit.duplicate"], onClick: () => app.duplicateSelection() },
       {
         label: t("edit.delete"),
         icon: "trash",
@@ -133,8 +134,8 @@ export function openCanvasMenu(app, evt, pointer, info = {}) {
     }
   } else {
     items.push(
-      { label: t("edit.paste"), icon: "file", shortcut: "Ctrl+V", onClick: () => app.paste() },
-      { label: t("edit.selectAll"), icon: "group", shortcut: "Ctrl+A", onClick: () => app.selectAll() },
+      { label: t("edit.paste"), icon: "file", shortcut: bindings["edit.paste"], onClick: () => app.paste() },
+      { label: t("edit.selectAll"), icon: "group", shortcut: bindings["edit.selectAll"], onClick: () => app.selectAll() },
       { separator: true },
       {
         label: t("insp.addText"),
@@ -157,7 +158,7 @@ export function openCanvasMenu(app, evt, pointer, info = {}) {
   items.push({
     label: t("view.zoom100"),
     icon: "target",
-    shortcut: "Ctrl+0",
+    shortcut: bindings["view.zoom100"],
     onClick: () => app.stage.setZoom(1),
   });
   items.push({
@@ -196,7 +197,7 @@ export function openCanvasMenu(app, evt, pointer, info = {}) {
     items.push({
       label: t("doc.pickBackground"),
       icon: "palette",
-      shortcut: "Shift+B",
+      shortcut: bindings["doc.pickBackground"],
       onClick: () => app.fillCanvas(),
     });
     items.push({
@@ -306,18 +307,7 @@ export function openBrushMenu(app, anchor) {
             anchor: chip,
             value: app.paint.stroke,
             title: t("brush.colour"),
-            onInput: (color) => {
-              app.setStroke(color);
-              sync();
-              paintPreview();
-              app.rail?.syncPaint();
-            },
-            onCommit: (color) => {
-              app.setStroke(color);
-              sync();
-              paintPreview();
-              app.rail?.syncPaint();
-            },
+            ...app.paintSession("stroke",()=>{sync();paintPreview();}),
           });
         });
         return chip;

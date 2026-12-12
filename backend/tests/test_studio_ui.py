@@ -512,6 +512,12 @@ def main():
         check("ui: language toggle", lambda: f"lang={lang_now}")
 
         page.screenshot(path=os.path.join(OUT, "studio.png"), full_page=False)
+        from studio_ui_upgrade import run_upgrade
+        run_upgrade(browser, BASE, OUT, results)
+        from studio_creative import run_creative
+        run_creative(browser, BASE, OUT, results)
+        from studio_film import run_film
+        run_film(browser, BASE, OUT, results)
         browser.close()
 
     real_errors = [e for e in errors if "favicon" not in e.lower()]
@@ -524,9 +530,10 @@ def main():
     for status, name, detail in results:
         if status == "FAIL":
             failed += 1
-        print("%s %-*s  %s" % ("  ok  " if status == "PASS" else " FAIL ", width, name, detail[:90]))
+        print("%s %-*s  %s" % ({"PASS":"  ok  ", "SKIP":" SKIP ", "FAIL":" FAIL "}[status], width, name, detail[:90]))
     print("-" * 66)
-    print("%d checks, %d failed · artefacts in %s" % (len(results), failed, OUT))
+    skipped = sum(1 for status, _, _ in results if status == "SKIP")
+    print("%d passed, %d failed, %d skipped · artefacts in %s" % (len(results)-failed-skipped, failed, skipped, OUT))
     return 1 if failed else 0
 
 

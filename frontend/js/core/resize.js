@@ -10,6 +10,7 @@
  *   world = rotate(rotation) · scale(scaleX, scaleY) · local + (x, y)
  */
 
+import { localBounds } from "./elements.js";
 import { rotatePoint } from "./transform.js";
 
 /**
@@ -39,7 +40,7 @@ export function anchorFor(handle, bounds) {
 /** A point in local space → world space, for a given transform. */
 export function localToWorld(transform, lx, ly) {
   const [rx, ry] = rotatePoint(
-    lx * (transform.scaleX ?? 1),
+    (lx + (transform.skew || 0)*ly) * (transform.scaleX ?? 1),
     ly * (transform.scaleY ?? 1),
     transform.rotation || 0
   );
@@ -64,7 +65,8 @@ export function pointerToLocal(origin, pointer) {
   const sx = origin.scaleX ?? 1;
   const sy = origin.scaleY ?? 1;
   if (!Number.isFinite(rx) || !Number.isFinite(ry)) return [0, 0];
-  return [sx === 0 ? 0 : rx / sx, sy === 0 ? 0 : ry / sy];
+  const y = sy === 0 ? 0 : ry/sy;
+  return [sx === 0 ? 0 : rx / sx - (origin.skew || 0)*y,y];
 }
 
 /**
@@ -86,8 +88,10 @@ export function createResizeGesture(el, resolved, handle) {
     rotation: resolved.rotation || 0,
     scaleX: resolved.scaleX ?? 1,
     scaleY: resolved.scaleY ?? 1,
+    skew:resolved.skew || 0,
   };
-  const bounds = {
+  // After a node edit the local origin need no longer be the box centre.
+  const bounds = resolved.type ? localBounds(resolved) : {
     x: -(resolved.w || 1) / 2,
     y: -((el.type === "line" || el.type === "arrow" ? 0 : resolved.h || 1) / 2),
     w: resolved.w || 1,
@@ -104,7 +108,14 @@ export function createResizeGesture(el, resolved, handle) {
     bounds,
     anchorLocal,
     anchorWorld,
-    isLine: el.type === "line" || el.type === "arrow",
+    isLine: el.type === "line",
+    rawWidth:el.w,rawHeight:el.h,
+    transformOnly:["text","arrow"].includes(el.type),
+    points:el.points?.map(p=>p.slice()),
+    contours:el.contours,
+    // Like contours, scale the authoring recipe from the gesture origin,
+    // not the output of the preceding pointer event.
+    figure:el.figure && {...el.figure},
   };
 }
 
@@ -149,8 +160,12 @@ export function computeResize(g, pointer, opts = {}) {
     h = scaled * ratio;
   }
 
-  w = snap(Math.max(minSize, w));
-  h = snap(Math.max(g.isLine ? 0 : minSize, h));
+  if (horizontal) w = Math.max(minSize, snap(w));
+  if (vertical) h = Math.max(g.isLine ? 0 : minSize, snap(h));
+  if (opts.proportional && horizontal && vertical && g.bounds.w > 0 && g.bounds.h > 0) {
+    w = Math.max(w, minSize * g.bounds.w / g.bounds.h);
+    h = w * g.bounds.h / g.bounds.w;
+  }
   if (!Number.isFinite(w)) w = g.bounds.w;
   if (!Number.isFinite(h)) h = g.bounds.h;
 
@@ -160,9 +175,16 @@ export function computeResize(g, pointer, opts = {}) {
   // anchor — is what keeps edge handles ("n", "e", …) correct, because their
   // anchor sits on the centre of the axis that does not change.
   const height = g.isLine ? 0 : h;
-  const newAnchorLocal = anchorFor(g.handle, { x: -w / 2, y: -height / 2, w, h: height });
+  const fx=horizontal && (lx-ax)*(g.handle.includes("w")?-1:1)<0 ? -1 : 1;
+  const fy=vertical && !g.isLine && (ly-ay)*(g.handle.includes("n")?-1:1)<0 ? -1 : 1;
+  const kx=g.bounds.w ? w/g.bounds.w : 1;
+  const ky=g.bounds.h ? height/g.bounds.h : 1;
+  const scaleX=(g.origin.scaleX??1)*fx*(g.transformOnly?kx:1);
+  const scaleY=(g.origin.scaleY??1)*fy*(g.transformOnly?ky:1);
+  const skew=(g.origin.skew||0)*fx*fy*(g.transformOnly?ky/kx:1);
+  const newAnchorLocal = g.transformOnly ? [ax,ay] : [ax*kx,ay*ky];
   const [wx, wy] = localToWorld(
-    { x: 0, y: 0, rotation: g.origin.rotation || 0, scaleX: g.origin.scaleX ?? 1, scaleY: g.origin.scaleY ?? 1 },
+    {...g.origin, scaleX,scaleY,skew,x:0,y:0},
     newAnchorLocal[0],
     newAnchorLocal[1]
   );
@@ -171,7 +193,7 @@ export function computeResize(g, pointer, opts = {}) {
 
   return {
     w,
-    h: height,
+    h: height,scaleX,scaleY,skew,kx,ky,
     x: Number.isFinite(x) ? x : g.origin.x,
     y: Number.isFinite(y) ? y : g.origin.y,
   };

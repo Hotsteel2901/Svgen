@@ -1,3 +1,4 @@
+import {contourBounds, contoursData, mapContours, parseContours} from "./curves.js";
 /**
  * Element registry: defaults, local geometry, bounds, hit testing and the
  * inspector schema for every drawable type.
@@ -15,7 +16,7 @@ export const ELEMENT_TYPES = [
 ];
 
 export const ANIMATABLE = [
-  "x", "y", "rotation", "scaleX", "scaleY", "opacity", "strokeWidth",
+  "x", "y", "rotation", "scaleX", "scaleY", "opacity", "strokeWidth", "dashOffset",
 ];
 
 /* ---------------------------------------------------------------- text metrics */
@@ -111,6 +112,15 @@ export function createElement(type, overrides = {}) {
     strokeCap: "round",
     strokeJoin: "round",
     dash: 0,
+    dashOffset: 0,
+    fillRule: "nonzero",
+    fillOpacity: 1,
+    strokeOpacity: 1,
+    gradient: null,
+    strokeGradient: null,
+    skew: 0,
+    group: null,
+    groupName: "",
     keys: {},
   };
 
@@ -219,6 +229,7 @@ export function localPoints(el) {
     case "arrow":
       return [[-el.w / 2, 0], [el.w / 2, 0]];
     case "path":
+      if (el.contours) return el.contours.flatMap(c=>c.nodes.map(n=>[n.x,n.y]));
       return el.points.map((p) => [p[0], p[1]]);
     case "text":
       return [];
@@ -253,7 +264,16 @@ export function arrowOutline(el) {
 }
 
 /** Bounding box of the local geometry, ignoring stroke width. */
+const cachedBounds = new WeakMap();
 export function localBounds(el) {
+  if (el.type==="path" && el.contours) {
+    const cached=cachedBounds.get(el.contours);
+    if(cached && cached.version===el._geometry) return cached.box;
+    const box=contourBounds(el.contours);
+    cachedBounds.set(el.contours,{version:el._geometry,box});
+    return box;
+  }
+  if (el.type==="rect" || el.type==="ellipse") return {x:-el.w/2,y:-el.h/2,w:el.w,h:el.h};
   if (el.type === "text") {
     const m = measureText(el.text, el.fontSize, el.fontWeight, familyCss(el.fontFamily));
     return { x: -m.width / 2, y: -m.height / 2, w: m.width, h: m.height };
@@ -290,7 +310,7 @@ export function rotationMatrix(deg) {
 /** Local point → scene point using the element's static transform. */
 export function toScene(el, lx, ly) {
   const [a, b, c, d] = rotationMatrix(el.rotation || 0);
-  const sx = (el.scaleX ?? 1) * lx;
+  const sx = (el.scaleX ?? 1) * (lx + (el.skew || 0)*ly);
   const sy = (el.scaleY ?? 1) * ly;
   return [el.x + a * sx + c * sy, el.y + b * sx + d * sy];
 }
@@ -305,7 +325,8 @@ export function toLocal(el, px, py) {
   const ly = c * dx + d * dy;
   const sx = el.scaleX ?? 1;
   const sy = el.scaleY ?? 1;
-  return [sx === 0 ? 0 : lx / sx, sy === 0 ? 0 : ly / sy];
+  const y = sy === 0 ? 0 : ly/sy;
+  return [sx === 0 ? 0 : lx / sx - (el.skew || 0)*y, y];
 }
 
 /** Axis-aligned scene-space bounds including the full transform. */
@@ -337,7 +358,33 @@ export function sceneBounds(el) {
  * Is a scene-space point inside the element?
  * Fill uses the shape path; unfilled shapes use a widened stroke test.
  */
+let pickContext;
 export function hitTest(el, px, py, tolerance = 6) {
+  if (el.visible === false || el.locked || !el.scaleX || !el.scaleY || el.opacity <= 0) return false;
+  const ink = (color, gradient, alpha) =>
+    alpha !== 0 && (gradient ? gradient.stops.some(s=>s.opacity>0)
+      : !!color && (parseColor(color)?.[3] ?? 1) > 0);
+  const filled = el.type!=="line" && ink(el.fill,el.gradient,el.fillOpacity);
+  const stroked = el.strokeWidth>0 && ink(el.stroke,el.strokeGradient,el.strokeOpacity);
+  if (!filled && !stroked) return false;
+  const scale = Math.max(1e-8,Math.min(Math.abs(el.scaleX),Math.abs(el.scaleY)));
+  tolerance /= scale;
+  if (el.type !== "text" && typeof Path2D === "function" && typeof document !== "undefined") {
+    pickContext ||= document.createElement("canvas").getContext("2d");
+    const path=toPath2D(el);
+    if (!path) return false;
+    const [x,y]=toLocal(el,px,py);
+
+    if (filled && pickContext.isPointInPath(path,x,y,el.fillRule || "nonzero")) return true;
+    if (!stroked && tolerance<=0) return false;
+    pickContext.lineJoin=el.strokeJoin || "miter";
+    pickContext.lineCap=el.strokeCap || "butt";
+    const dash = el.strokeWidth * el.dash;
+    pickContext.lineDashOffset = el.dashOffset || 0;
+    pickContext.setLineDash(stroked ? (el.dashArray?.length ? el.dashArray : dash>0 ? [dash,dash] : []) : []);
+    pickContext.lineWidth=Math.max(.01,(stroked ? el.strokeWidth : 0) + 2*tolerance);
+    return pickContext.isPointInStroke(path,x,y);
+  }
   if (el.type === "text") {
     const [lx, ly] = toLocal(el, px, py);
     const b = localBounds(el);
@@ -480,7 +527,7 @@ export function pathData(el) {
     case "arrow":
       return polylinePath(arrowOutline(el), true, false);
     case "path":
-      return polylinePath(el.points, el.closed, el.smooth);
+      return el.contours ? contoursData(el.contours) : polylinePath(el.points, el.closed, el.smooth);
     default:
       return "";
   }
@@ -528,12 +575,16 @@ export function polylinePath(points, closed = false, smooth = false) {
 const path2dCache = new WeakMap();
 
 export function toPath2D(el) {
-  const cached = path2dCache.get(el);
-  if (cached && cached.d === pathSignature(el)) return cached.path;
+  // Animated overlays have the real element as their prototype. Translation,
+  // scale and opacity do not change its local outline.
+  const source = Object.hasOwn(el,"type") ? el : Object.getPrototypeOf(el);
+  const cached = path2dCache.get(source);
+  const signature=pathSignature(el);
+  if (cached && cached.d === signature && cached.contours === el.contours) return cached.path;
   const d = pathData(el);
   if (!d) return null;
   const path = new Path2D(d);
-  path2dCache.set(el, { d: pathSignature(el), path });
+  path2dCache.set(source, { d:signature, contours:el.contours, path });
   return path;
 }
 
@@ -547,8 +598,8 @@ function pathSignature(el) {
     for (let i = 0; i < pts.length; i++) sum += pts[i][0] * 31 + pts[i][1] * 17 + i;
   }
   return [
-    el._rev | 0, el.type, el.w, el.h, el.rx, el.sides, el.innerRatio,
-    el.closed ? 1 : 0, el.smooth ? 1 : 0, el.points.length, el.strokeWidth, sum,
+    el._geometry | 0, el.type, el.w, el.h, el.rx, el.sides, el.innerRatio,
+    el.closed ? 1 : 0, el.smooth ? 1 : 0, el.points.length, el.type === "arrow" ? el.strokeWidth : 0, sum,
   ].join("|");
 }
 
@@ -561,6 +612,14 @@ function pathSignature(el) {
 export function applySize(el, w, h) {
   const nw = Math.max(1, w);
   const nh = Math.max(1, h);
+  if (el.type === "path" && el.contours) {
+    const b=localBounds(el), sx=nw/(b.w||1), sy=nh/(b.h||1);
+    el.contours=mapContours(el.contours,(x,y)=>[x*sx,y*sy]);
+    if(el.figure) {
+      el.figure.width *= sx;
+      el.figure.height *= sy;
+    }
+  }
   if (el.type === "path" && el.points.length) {
     const sx = nw / Math.max(1e-6, el.w);
     const sy = nh / Math.max(1e-6, el.h);
@@ -608,4 +667,23 @@ export function refitPath(el) {
   el.w = Math.max(1, maxX - minX);
   el.h = Math.max(1, maxY - minY);
   el._rev = (el._rev | 0) + 1;
+}
+
+/** Promote a legacy path or a primitive to cubic control points on demand. */
+export function editablePath(el) {
+  if (el.contours) return el;
+  const contours=parseContours(pathData(el));
+  if (!contours.length) return null;
+  Object.assign(el,{type:"path",points:[],contours,smooth:false,closed:contours.every(c=>c.closed)});
+  return el;
+}
+
+export function geometryChanged(el) {
+  // Direct node edits supersede the generating recipe, never the geometry.
+  delete el.figure;
+  el._geometry=(el._geometry || 0)+1;
+  const box=localBounds(el);
+  el.w=Math.max(1,box.w);
+  el.h=Math.max(1,box.h);
+  el.closed=el.contours.every(c=>c.closed);
 }

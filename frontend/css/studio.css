@@ -1,0 +1,390 @@
+/* Shared, dense property rows. A separate live overlay keeps gestures alive
+   when the selected element's inspector is re-synchronized. */
+.vector-fields {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.vector-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.vector-line > * {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.vector-fields :is(input, select, .btn) {
+  font-size: 12px;
+  min-height: 29px;
+  max-width: 100%;
+  padding-inline: 7px;
+}
+.vector-fields :is(input, select) {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text);
+}
+.vector-line > input[type="color"] {
+  flex: 0 0 30px;
+  height: 32px;
+  padding: 2px;
+  cursor: pointer;
+}
+.vector-fields .btn[aria-pressed="true"] {
+  background: var(--brand-soft);
+  border-color: var(--brand-line);
+  color: var(--active-ink);
+}
+.vector-num {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+}
+.vector-num input {
+  width: 100%;
+  min-width: 0;
+  font-family: var(--font-num);
+}
+.vector-line:has(.vector-num) {
+  align-items: end;
+}
+.vector-fields :is(small, summary) {
+  font-size: var(--fs-xs);
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+.vector-fields summary {
+  cursor: pointer;
+}
+.vector-fields details[open] summary {
+  margin-bottom: 4px;
+}
+.stop-bar {
+  position: relative;
+  height: 21px;
+  margin: 5px 12px 12px;
+  background:
+    var(--ramp),
+    repeating-conic-gradient(#727984 0 25%, #afb4bb 0 50%) 0 0/10px 10px;
+  border-radius: 3px;
+  cursor: copy;
+}
+.stop-pin {
+  position: absolute;
+  top: 8px;
+  width: 26px;
+  height: 28px;
+  transform: translateX(-50%);
+  background: none;
+  touch-action: none;
+  cursor: ew-resize;
+  z-index: 1;
+}
+.stop-pin::after {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 17px;
+  margin: auto;
+  background: var(--color);
+  border: 2px solid white;
+  box-shadow: 0 0 0 1.5px #242830;
+  border-radius: 7px 7px 4px 4px;
+}
+.stop-pin[aria-pressed="true"] {
+  z-index: 2;
+}
+.stop-pin[aria-pressed="true"]::after {
+  box-shadow:
+    0 0 0 2px #111827,
+    0 0 0 4px var(--brand);
+}
+
+.layer-search {
+  padding: 12px 12px 0;
+}
+.layer-search input {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.layer-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 9px 11px;
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+}
+.layer-actions .btn {
+  padding-inline: 8px;
+}
+.layer.in-group {
+  border-left: 2px solid var(--c-rot);
+}
+.layer .grip {
+  touch-action: none;
+}
+.layer > input {
+  width: 0;
+  min-width: 0;
+  flex: 1;
+  padding: 3px 5px;
+  background: var(--surface-3);
+}
+
+/* Export preview and job shelf */
+.export-pane {
+  height: 100%;
+  min-height: 0;
+}
+.export-options {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.render-bar {
+  flex: none;
+  background: var(--surface-1);
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+.dock-body:has(> .export-pane) {
+  scrollbar-gutter: auto;
+  overflow: hidden;
+}
+.export-pane .sec {
+  padding: 12px;
+}
+.export-pane .vector-line > .pair {
+  flex: 1;
+  min-width: 0;
+}
+.export-pane .pair input {
+  width: 100%;
+  font: 12px var(--font-num);
+  padding: 4px 7px;
+}
+.export-pane .vector-line > [data-action="ratio"] {
+  flex: none;
+  width: 30px;
+}
+.export-pane .vector-line > [data-output="range"] {
+  flex: 1.6;
+}
+.export-pane .vector-line:has(> .pair) {
+  align-items: end;
+}
+.export-pane .fmt {
+  font: 600 11px var(--font-num);
+}
+.export-pane .fmt[aria-pressed="true"] {
+  border: 1px solid var(--brand-line);
+}
+.out-preview {
+  width: 100%;
+  max-height: 158px;
+  object-fit: contain;
+  object-position: center;
+  border-radius: 6px;
+  background: repeating-conic-gradient(#626671 0 25%, #818592 0 50%) 0 0/14px 14px;
+}
+.out-summary,
+.out-time,
+.job-meta {
+  font: 11px var(--font-num);
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+.out-time {
+  text-align: right;
+}
+.out-notice:empty,
+.out-error:empty,
+.job-shelf:empty {
+  display: none;
+}
+.out-notice,
+.out-error {
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.out-notice {
+  color: var(--warn);
+}
+.out-error,
+.out-notice.error {
+  color: var(--danger);
+}
+.out-error .btn {
+  margin-left: 5px;
+}
+.job-shelf {
+  margin: 0 12px 10px;
+  display: flex;
+  flex-direction: column;
+}
+.job-shelf .job {
+  margin: 8px 0 0;
+  min-width: 0;
+}
+.job-shelf .btn {
+  flex: none;
+  min-height: 28px;
+}
+.job-shelf .job strong {
+  font-size: 12px;
+}
+.job-shelf progress {
+  width: 100%;
+  height: 5px;
+  accent-color: var(--active-ink);
+}
+.job-meta {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.shelf-title {
+  color: var(--text-dim);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+}
+.export-pane .caps {
+  margin-bottom: 8px;
+}
+.export-pane .caps .v {
+  direction: ltr;
+}
+
+:root[data-theme="light"]
+  :is(.time-bar .tools .is-active, .tl-hint, .fmt[aria-pressed="true"], .btn.is-active, .btn.ghost.brand) {
+  color: var(--active-ink);
+}
+
+/* Reliability UI: a long recovered name must leave backup and delete usable. */
+.drafts {
+  display: grid;
+  gap: 4px;
+}
+.draft-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+.draft-open {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  padding: 7px;
+  text-align: left;
+  border-radius: 6px;
+}
+.draft-open:hover:not(:disabled) {
+  background: var(--hover);
+}
+.draft-open b {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.draft-open span {
+  font-size: var(--fs-xs);
+  color: var(--text-dim);
+  line-height: 1.55;
+}
+.draft-row .btn {
+  flex: none;
+}
+.draft-row .btn:last-child {
+  color: var(--danger);
+}
+.layer-actions .btn[aria-pressed="true"] {
+  background: var(--brand-soft);
+  color: var(--active-ink);
+}
+.layer-actions .btn {
+  flex: none;
+}
+.cp-panel {
+  max-width: calc(100vw - 16px);
+  max-height: calc(var(--usable-height, 100dvh) - 18px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.out-preview {
+  width: auto;
+  justify-self: center;
+  max-width: 100%;
+  max-height: 158px;
+}
+@media (pointer: coarse) {
+  .layer .flags .btn,
+  .layers-toolbar .btn {
+    min-width: 32px;
+    min-height: 36px;
+    opacity: 1 !important;
+  }
+  .layer .grip {
+    opacity: 0.9 !important;
+    min-width: 18px;
+  }
+}
+
+/* The mobile sheet already includes an artboard preview above it. Keep a
+   compact output thumbnail, the format grid and the primary action in reach. */
+.shell[data-mode="phone"] .export-pane .out-preview {
+  max-height: 86px;
+}
+.shell[data-mode="phone"] .export-options {
+  scrollbar-gutter: auto;
+  scroll-padding-block: 10px;
+}
+.shell[data-mode="phone"] .export-options > .sec:first-child .sec-head {
+  display: none;
+}
+.shell[data-mode="phone"] .render-bar {
+  padding: 7px 12px 8px;
+}
+@media (orientation: portrait) and (min-height: 680px) {
+  .shell[data-mode="phone"] .time.show-tools {
+    height: clamp(296px, var(--h-timeline), 60dvh);
+  }
+}
+@container tracks (max-width:454px) {
+  .time.show-tools .time-bar .tools {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .time.show-tools .time-bar .tools > .field {
+    grid-column: span 3;
+    min-width: 0;
+    grid-row: 1;
+    height: 34px;
+  }
+  .time.show-tools .time-bar .tools > .field:nth-of-type(2) {
+    grid-column: span 4;
+  }
+  .time.show-tools .time-bar .tools > .btn {
+    width: 100%;
+    min-width: 0;
+  }
+}
+.cp-panel :is(.cp-hue, .cp-alpha, .cp-square) {
+  touch-action: none;
+}

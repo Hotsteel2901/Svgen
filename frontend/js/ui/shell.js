@@ -95,8 +95,9 @@ export function toast(message, { kind = "info", title = "", timeout = 4200 } = {
  * Show a modal built from `body` (an HTML string or an element).
  * Returns a promise resolving to the value passed to `close`, or null.
  */
-export function modal({ title, body, actions, wide = false, onMount } = {}) {
+export function modal({ title, body, actions, wide = false, confirmOnEnter = true, onMount } = {}) {
   return new Promise((resolve) => {
+    const restore = document.activeElement;
     const scrim = document.createElement("div");
     scrim.className = "scrim";
     const dialog = document.createElement("div");
@@ -140,14 +141,24 @@ export function modal({ title, body, actions, wide = false, onMount } = {}) {
       closed = true;
       document.removeEventListener("keydown", onKey, true);
       scrim.remove();
+      if (restore?.isConnected) restore.focus({preventScroll:true});
       resolve(value);
     }
 
     function onKey(evt) {
-      if (evt.key === "Escape") {
+      if (evt.isComposing || evt.keyCode === 229 || [...document.querySelectorAll(".scrim")].at(-1)!==scrim) return;
+      if (evt.key === "Tab") {
+        const list = [...dialog.querySelectorAll("button:enabled, input:enabled, textarea:enabled, select:enabled,summary")].filter(el=>el.tabIndex>=0&&el.getClientRects().length);
+        const current = list.indexOf(document.activeElement);
+        if (list.length) {
+          evt.preventDefault();
+          list[(current + (evt.shiftKey ? -1 : 1) + list.length) % list.length].focus();
+        }
+      } else if (evt.key === "Escape") {
+        evt.stopImmediatePropagation();
         evt.preventDefault();
         close(null);
-      } else if (evt.key === "Enter" && evt.target.tagName !== "TEXTAREA") {
+      } else if (confirmOnEnter && evt.key === "Enter" && !["BUTTON","TEXTAREA","SELECT","SUMMARY"].includes(evt.target.tagName)) {
         const primary = actions ? actions[actions.length - 1].value : true;
         evt.preventDefault();
         close(primary);
@@ -161,8 +172,10 @@ export function modal({ title, body, actions, wide = false, onMount } = {}) {
     document.addEventListener("keydown", onKey, true);
 
     const focusTarget = dialog.querySelector("[data-autofocus]") || dialog.querySelector("button, input, textarea");
-    if (focusTarget) setTimeout(() => focusTarget.focus(), 30);
-    if (onMount) onMount(dialog);
+    if (focusTarget) queueMicrotask(() => {
+      if(!closed && focusTarget.isConnected && !dialog.contains(document.activeElement)) focusTarget.focus({preventScroll:true});
+    });
+    if (onMount) onMount(dialog,close);
   });
 }
 
@@ -231,6 +244,7 @@ export function menu(items, { x, y, align = "left" } = {}) {
       continue;
     }
     const btn = document.createElement("button");
+    if(item.action)btn.dataset.action=item.action;
     btn.className = "menu-item" + (item.danger ? " danger" : "");
     btn.setAttribute("role", item.checked === undefined ? "menuitem" : "menuitemcheckbox");
     if (item.checked !== undefined) btn.setAttribute("aria-checked", String(!!item.checked));
@@ -252,19 +266,41 @@ export function menu(items, { x, y, align = "left" } = {}) {
   }
 
   document.body.appendChild(el);
-  const rect = el.getBoundingClientRect();
+  // Read the settled box, not the animated scale/translate of the first paint.
+  const rect = {width:el.offsetWidth,height:el.offsetHeight};
   const px = align === "right" ? x - rect.width : x;
   el.style.left = `${Math.max(6, Math.min(px, window.innerWidth - rect.width - 6))}px`;
   el.style.top = `${Math.max(6, Math.min(y, window.innerHeight - rect.height - 6))}px`;
 
+  const dismiss=()=>{if(openMenu?.el===el)closeMenu();};
+  window.addEventListener("resize",dismiss);
   const onDown = (evt) => {
     // A newer menu owns the pointer; ignore this dismissed one entirely.
     if (openMenu && openMenu.el !== el) return;
     if (!el.contains(evt.target)) closeMenu();
   };
+  const origin=document.activeElement;
+  const choices=()=>Array.from(el.querySelectorAll("button:not(:disabled),input,select"));
   const onKey = (evt) => {
-    if (evt.key === "Escape") closeMenu();
+    if(evt.isComposing)return;
+    if(evt.key==="Escape"){
+      evt.preventDefault();
+      evt.stopPropagation();
+      closeMenu();
+      origin?.focus?.({preventScroll:true});
+      return;
+    }
+    if(!["ArrowUp","ArrowDown","Tab","Home","End"].includes(evt.key))return;
+    if(evt.target.matches?.("input,select") && evt.key!=="Tab")return;
+    const list=choices();
+    if(!list.length)return;
+    evt.preventDefault();evt.stopPropagation();
+    const step=evt.key==="ArrowUp"||(evt.key==="Tab"&&evt.shiftKey)?-1:1;
+    const idx=evt.key==="Home"?0:evt.key==="End"?list.length-1:
+      (list.indexOf(document.activeElement)+step+list.length)%list.length;
+    list[idx].focus();
   };
+  if(origin?.matches?.("[aria-haspopup=menu]"))choices()[0]?.focus({preventScroll:true});
 
   let timer = 0;
   let closed = false;
@@ -284,6 +320,7 @@ export function menu(items, { x, y, align = "left" } = {}) {
     if (closed) return;
     closed = true;
     if (timer) clearTimeout(timer);
+    window.removeEventListener("resize",dismiss);
     document.removeEventListener("pointerdown", onDown, true);
     document.removeEventListener("keydown", onKey, true);
     el.remove();
@@ -308,10 +345,13 @@ let tipTimer = 0;
 
 export function attachTooltip(el, text, shortcut) {
   if (!text) return;
-  const show = () => {
+  if (!el.hasAttribute("aria-label")) el.setAttribute("aria-label",text);
+  const show = (evt) => {
+    if (evt.pointerType === "touch") return;
     clearTimeout(tipTimer);
     tipTimer = setTimeout(() => {
       hideTooltip();
+      if (!el.isConnected) return;
       tipEl = document.createElement("div");
       tipEl.className = "tip";
       tipEl.innerHTML = escapeXML(text) + (shortcut ? `<span class="k">${escapeXML(shortcut)}</span>` : "");

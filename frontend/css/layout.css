@@ -2,36 +2,28 @@
    Aperture — Layer 1/3: layout. The studio shell.
    ========================================================================== */
 
+/* Shell: every panel has a real grid track. Closing a panel removes it
+   from keyboard traversal as well as from the visible canvas. */
+#app {
+  height:var(--usable-height,100dvh);
+  padding:env(safe-area-inset-top) env(safe-area-inset-right)
+          env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
 .shell {
-  display: grid;
-  grid-template-columns: var(--w-rail) minmax(0, 1fr) var(--w-dock);
-  grid-template-rows: var(--h-topbar) minmax(0, 1fr) auto var(--h-status);
-  grid-template-areas:
-    "top    top    top"
-    "rail   stage  dock"
-    "rail   time   dock"
-    "status status status";
-  flex: 1;
-  min-height: 0;
+  --panel-width:0px;
+  --rail:var(--w-rail);
+  display:grid;
+  flex:1;
+  min-height:0;
+  grid-template-columns:var(--rail) minmax(0,1fr) var(--panel-width);
+  grid-template-rows:var(--h-topbar) minmax(0,1fr) auto var(--h-status);
+  grid-template-areas:"top top top" "rail stage dock" "rail time dock" "status status status";
 }
-
-.shell.no-timeline {
-  grid-template-rows: var(--h-topbar) minmax(0, 1fr) 0 0 var(--h-status);
-  grid-template-areas:
-    "top    top    top"
-    "rail   stage  dock"
-    "rail   stage  dock"
-    "rail   stage  dock"
-    "status status status";
-}
-
-.shell.no-dock {
-  grid-template-columns: var(--w-rail) minmax(0, 1fr) 0;
-}
-
-.shell.no-rail {
-  grid-template-columns: 0 minmax(0, 1fr) var(--w-dock);
-}
+.shell.with-dock {--panel-width:clamp(278px,var(--w-dock),min(47vw,520px))}
+.shell:not(.with-dock) > .dock, .shell:not(.with-time) > .time,
+.shell.focused > .rail, .shell.focused > .compact-nav,
+.shell[data-mode=desk] > .compact-nav {display:none}
+.shell.focused {--rail:0px}
 
 /* ---------------------------------------------------------------- topbar */
 .top {
@@ -50,7 +42,7 @@
   -webkit-app-region: no-drag;
 }
 
-.brand {
+.studio-menu {
   display: flex;
   align-items: center;
   gap: var(--s2);
@@ -58,7 +50,7 @@
   margin-right: var(--s1);
 }
 
-.brand .mark {
+.studio-menu .mark {
   width: 26px;
   height: 26px;
   border-radius: 7px;
@@ -69,23 +61,23 @@
   flex: none;
 }
 
-.brand .mark svg {
+.studio-menu .mark svg {
   width: 15px;
   height: 15px;
 }
 
-.brand .name {
+.studio-menu .name {
   display: flex;
   flex-direction: column;
   line-height: 1.05;
 }
 
-.brand .name b {
+.studio-menu .name b {
   font-size: var(--fs-md);
   letter-spacing: -0.01em;
 }
 
-.brand .name span {
+.studio-menu .name span {
   font-size: 9px;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -139,53 +131,6 @@
 
 .top .dirty-dot.on {
   opacity: 1;
-}
-
-.zoom-group {
-  display: flex;
-  align-items: center;
-  gap: 1px;
-  padding: 2px;
-  border-radius: var(--r-md);
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-}
-
-.zoom-group button {
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--r-xs);
-  color: var(--text-mute);
-}
-
-.zoom-group button:hover {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.zoom-group svg {
-  width: 13px;
-  height: 13px;
-}
-
-.zoom-group .val {
-  min-width: 46px;
-  text-align: center;
-  font-family: var(--font-num);
-  font-size: var(--fs-xs);
-  color: var(--text-dim);
-  cursor: pointer;
-  border-radius: var(--r-xs);
-  height: 22px;
-  line-height: 22px;
-  padding: 0 var(--s1);
-}
-
-.zoom-group .val:hover {
-  background: var(--hover);
-  color: var(--text);
 }
 
 /* ---------------------------------------------------------------- rail */
@@ -359,105 +304,6 @@
 .stage-canvas.panning { cursor: grabbing; }
 .stage-canvas.tool-text { cursor: text; }
 
-.hud {
-  position: absolute;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  pointer-events: none;
-}
-
-.hud > * {
-  pointer-events: auto;
-}
-
-.hud.bl {
-  left: var(--s3);
-  bottom: var(--s3);
-}
-
-.hud.br {
-  right: var(--s3);
-  bottom: var(--s3);
-}
-
-.hud.tl {
-  left: var(--s3);
-  top: var(--s3);
-  flex-direction: column;
-  align-items: flex-start;
-}
-
-.hud-pill {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  height: 28px;
-  padding: 0 var(--s3);
-  border-radius: var(--r-full);
-  background: color-mix(in srgb, var(--surface-raised) 88%, transparent);
-  border: 1px solid var(--line);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  font-size: var(--fs-xs);
-  color: var(--text-mute);
-  box-shadow: var(--sh-1);
-}
-
-.hud-pill b {
-  color: var(--text-dim);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  font-family: var(--font-num);
-}
-
-.hint-card {
-  max-width: 320px;
-  padding: var(--s3) var(--s4);
-  border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--surface-raised) 90%, transparent);
-  border: 1px solid var(--line);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  box-shadow: var(--sh-2);
-}
-
-.hint-card h3 {
-  font-size: var(--fs-sm);
-  margin-bottom: var(--s2);
-}
-
-.hint-card ul {
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.hint-card li {
-  display: flex;
-  align-items: center;
-  gap: var(--s2);
-  font-size: var(--fs-xs);
-  color: var(--text-mute);
-}
-
-.hint-card kbd {
-  min-width: 18px;
-  height: 17px;
-  padding: 0 4px;
-  display: inline-grid;
-  place-items: center;
-  border-radius: var(--r-xs);
-  background: var(--surface-3);
-  border: 1px solid var(--line);
-  border-bottom-width: 2px;
-  font-size: var(--fs-micro);
-  color: var(--text-dim);
-  font-family: var(--font-num);
-}
-
 /* ---------------------------------------------------------------- dock */
 .dock {
   grid-area: dock;
@@ -561,17 +407,235 @@
   white-space: nowrap;
 }
 
-@media (max-width: 1100px) {
-  :root {
-    --w-dock: 260px;
-  }
+
+/* Document chrome */
+.top {padding-inline:10px 14px;gap:5px}
+.top .btn {height:32px}
+.top .btn.icon {width:32px;flex:none;color:var(--text-dim)}
+.top .btn.icon:not(:disabled):hover {background:var(--hover);color:var(--text)}
+.top .btn.icon[aria-pressed=true] {background:var(--brand-soft);color:var(--active-ink)}
+.top .top-sep {margin-inline:6px;height:21px}
+.studio-menu {height:36px;border-radius:var(--r-md);padding-inline:3px 4px;white-space:nowrap;flex:none;color:var(--text)}
+.studio-menu:hover {background:var(--hover)}
+.studio-menu .name {gap:2px;align-items:flex-start}
+.studio-menu .name span {font-size:9px;color:var(--text-mute)}
+.studio-menu .mark {background:var(--brand);color:var(--brand-ink);border-radius:8px}
+.studio-menu .mark svg {width:18px;height:18px}
+.top .doc-name {gap:1px;flex:0 1 clamp(204px,23vw,344px)}
+.top .doc-name input {flex:1;min-width:30px;height:31px;font-size:var(--fs-md);font-weight:600;text-overflow:ellipsis}
+.save-state {
+  flex:none;display:flex;align-items:center;gap:6px;font-size:var(--fs-xs);border-radius:6px;
+  padding:5px 7px;color:var(--text-mute);white-space:nowrap
+}
+.save-state::before {content:"";width:6px;height:6px;background:currentColor;border-radius:50%}
+.save-state[data-state=saved]::before {background:var(--ok)}
+.save-state:is([data-state=waiting],[data-state=damaged]) {color:var(--warn)}
+.save-state[data-state=failed] {color:var(--danger)}
+.save-state:hover {background:var(--hover);color:var(--text)}
+.view-tools {display:flex;align-items:center;gap:4px;flex:none}
+.top .locale {font:600 11px var(--font);padding-inline:8px;gap:5px}
+.export-command {min-width:76px;padding-inline:13px;font-weight:650;gap:7px;flex:none}
+.rail {overscroll-behavior:contain;scrollbar-width:none;padding-block:10px}
+.rail-group::before {width:2px;opacity:.45;left:0}
+.rail-group .tool {flex:none}
+.rail-group .tool svg {width:18px;height:18px}
+.tool:active,.btn:not(:disabled):active,.dock-tab:active,.compact-nav button:active {background:var(--active)}
+.rail .tool[aria-pressed=true],.btn.brand {background:var(--brand);color:var(--brand-ink)}
+
+/* Canvas feedback stays out of the fitted artboard. */
+.stage {background:var(--bg)}
+.stage-canvas:focus-visible {outline:1px solid var(--brand-line);outline-offset:-2px}
+.stage-strip {
+  z-index:3;position:absolute;inset:auto 0 0;display:flex;align-items:center;gap:3px;height:35px;
+  background:var(--surface-1);border-top:1px solid var(--line);padding-inline:12px 8px;
+  font-size:var(--fs-xs);color:var(--text-mute);white-space:nowrap
+}
+.stage-strip b {font-weight:600;flex:none;color:var(--text-dim)}
+.stage-strip .tool-hint {margin-inline:7px}
+.stage-strip .coords,.stage-strip .zoom-label {font:11px var(--font-num);font-variant-numeric:tabular-nums;flex:none}
+.stage-strip .coords {margin-right:8px;text-align:right;min-width:76px}
+.stage-strip .zoom-label {border-radius:var(--r-sm);color:var(--text);padding-inline:5px;min-width:47px;height:26px}
+.stage-strip .zoom-label:hover {background:var(--hover)}
+.stage-strip .btn {flex:none;width:26px;height:26px;color:var(--text-dim)}
+.measure {
+  position:absolute;top:0;left:0;pointer-events:none;background:var(--surface-raised);color:var(--text);
+  border:1px solid var(--line-strong);box-shadow:var(--sh-2);font:12px var(--font-num);white-space:pre;
+  border-radius:var(--r-sm);padding:5px 8px;z-index:2
 }
 
-@media (max-width: 900px) {
-  .shell {
-    grid-template-columns: var(--w-rail) minmax(0, 1fr) 0;
+/* Resizable panel, focus and readable controls */
+.dock {position:relative}
+.dock-grip {position:absolute;top:0;bottom:0;left:-4px;width:8px;touch-action:none;cursor:ew-resize;z-index:4}
+.dock-grip::before {content:"";position:absolute;left:3px;top:0;bottom:0;width:2px}
+.dock-grip:is(:hover,:focus-visible,:active)::before,.time-grip:is(:hover,:focus-visible,:active)::after {background:var(--brand);opacity:.8}
+.dock-tabs {padding:3px 6px 0;align-items:center}
+.dock-tab {height:38px;font-size:var(--fs-sm);gap:5px;white-space:nowrap}
+.dock-tab[aria-selected=true] {font-weight:600}
+.dock-tabs .close-panel {flex:none;width:26px;height:28px}
+.dock-body {overscroll-behavior:contain;scrollbar-gutter:stable}
+.dock .sec {padding:14px}
+.dock .sec-head {margin-bottom:10px}
+.dock .micro,.time .tl-labels-head {font-size:11px;color:var(--text-dim);font-weight:600;letter-spacing:.045em}
+.dock .layer .name,.field input {font-variant-numeric:tabular-nums}
+.time-bar {height:39px;overscroll-behavior:contain}
+.time-bar .tools,.time-bar .tools button,.time-bar .tools>.field {flex:none}
+.time-grip {touch-action:none}
+.time-grip::after {opacity:.5}
+.tl-label {color:var(--text-dim)}
+.tl-label.selected,.tl-label.sub.selected {color:var(--text)}
+.tl-key:focus-visible {outline:2px solid var(--text)}
+.status {padding-inline:13px;color:var(--text-mute)}
+.status .sfoot {color:var(--text-mute)}
+.menu {min-width:215px;max-width:calc(100vw - 16px);max-height:calc(var(--usable-height,100dvh) - 18px);
+  overflow-y:auto;overscroll-behavior:contain}
+.menu-item {height:31px;gap:10px;padding-inline:10px}
+.menu-item .k {flex:none}
+.menu-label,.menu-item > span:first-of-type:not(.k) {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.menu-item:focus-visible {outline-offset:-1px;background:var(--hover)}
+.menu-item svg {flex:none}
+.scrim {padding:clamp(8px,3vw,22px);backdrop-filter:none;-webkit-backdrop-filter:none}
+.modal {max-height:min(calc(var(--usable-height,100dvh) - 24px),760px)}
+.modal-body > * {flex-shrink:0}
+.modal-foot {flex-wrap:wrap}
+.modal {overflow-wrap:anywhere}
+[hidden] {display:none!important}
+@media (prefers-reduced-motion:reduce) {
+  *,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+@media (max-height:760px) and (min-width:1021px){
+  .rail .tool {height:30px;width:32px}
+  .rail-group {gap:0}
+  .rail-group + .rail-group {margin-top:3px;padding-top:4px}
+  .rail-spacer {min-height:4px}
+  .time {height:clamp(112px,var(--h-timeline,190px),58dvh)}
+  .stage-strip {height:32px}
+}
+@media (max-width:1140px){
+  .top .top-sep {margin-inline:2px}
+  .top .doc-name {flex:0 1 227px}
+  .dock-tab {gap:4px}
+}
+
+/* Compact access bar is shared by phone and tablet (including landscape). */
+.compact-nav {
+  grid-area:access;display:flex;align-items:stretch;padding:3px 5px;
+  background:var(--surface-1);border-top:1px solid var(--line)
+}
+.compact-nav button {
+  flex:1;display:flex;align-items:center;justify-content:center;gap:6px;color:var(--text-dim);
+  border-radius:var(--r-sm);font-size:var(--fs-sm);min-height:44px
+}
+.compact-nav button[aria-pressed=true] {color:var(--active-ink);background:var(--brand-soft)}
+.compact-nav [data-panel=play] svg {color:var(--active-ink)}
+.shell:is([data-mode=tablet],[data-mode=phone]) {
+  --h-topbar:50px;
+  grid-template-rows:var(--h-topbar) minmax(0,1fr) auto auto;
+  grid-template-areas:"top top top" "rail stage dock" "rail time dock" "access access access"
+}
+.shell:not([data-mode=desk]) .status {display:none}
+.shell:not([data-mode=desk]) .view-tools {display:none}
+.shell:not([data-mode=desk]) .top .btn {height:44px;min-width:44px}
+.shell[data-mode=tablet] .time {height:clamp(135px,var(--h-timeline),57dvh)}
+.shell[data-mode=tablet] .tl-labels {width:min(190px,34%)}
+.shell[data-mode=tablet] .stage-strip .coords {display:none}
+.shell[data-mode=tablet] .dock-tab {min-height:44px}
+.shell[data-mode=tablet] .top .doc-name {flex-basis:clamp(166px,30vw,300px)}
+.shell[data-mode=tablet] .rail .tool {width:44px;height:44px}
+.shell[data-mode=tablet] .rail-group {gap:2px}
+
+.shell[data-mode=phone] {
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:50px auto minmax(0,1fr) auto auto auto;
+  grid-template-areas:"top" "rail" "stage" "dock" "time" "access"
+}
+.shell[data-mode=phone] .top {gap:0;padding:0 4px}
+.shell[data-mode=phone] .top .doc-name {flex:1 1 auto;min-width:0;display:grid;gap:0}
+.shell[data-mode=phone] .top .doc-name input {padding:0 5px;font-size:13px;line-height:21px;height:22px;width:100%;min-width:0}
+.shell[data-mode=phone] .top .top-sep,.shell[data-mode=phone] .studio-menu .name,
+.shell[data-mode=phone] .top .grow,.shell[data-mode=phone] .top .export-command {display:none}
+.shell[data-mode=phone] .top .doc-name .save-state {height:18px;font-size:10px;justify-self:start;gap:4px;padding:0 6px}
+.shell[data-mode=phone] .studio-menu {height:44px;min-width:44px;gap:4px;margin:0;padding:0}
+.shell[data-mode=phone] .rail {flex-direction:row;align-items:center;overflow-x:auto;
+  overflow-y:hidden;gap:3px;height:52px;padding:2px 7px;border:0;border-bottom:1px solid var(--line)}
+.shell[data-mode=phone] .rail-group {width:auto;flex:none;flex-direction:row;padding:0 4px;gap:1px}
+.shell[data-mode=phone] .rail-group::before {display:none}
+.shell[data-mode=phone] .rail-group + .rail-group {margin:0;border-top:0;border-left:1px solid var(--line)}
+.shell[data-mode=phone] .rail-spacer {display:none}
+.shell[data-mode=phone] .rail .tool {width:44px;height:44px}
+.shell[data-mode=phone] .rail .swatch-stack {margin-inline:5px;flex:none}
+.shell[data-mode=phone] .compact-nav button {flex-direction:column;font-size:11px;gap:3px;min-height:48px}
+.shell[data-mode=phone] .stage-strip {height:44px;gap:0;padding-inline:9px 3px}
+.shell[data-mode=phone] .stage-strip .coords {display:none}
+.shell[data-mode=phone] .stage-strip .btn {height:44px;width:38px}
+.shell[data-mode=phone] .stage-strip .zoom-label {height:40px;min-width:40px}
+.shell[data-mode=phone] .stage-strip .tool-hint {font-size:11px}
+.shell[data-mode=phone] .dock {height:min(47dvh,calc(var(--usable-height,100dvh) - 256px));
+   border-left:0;border-top:1px solid var(--line-strong)}
+.shell[data-mode=phone] .dock-grip {display:none}
+.shell[data-mode=phone] .dock-tabs {padding:1px 5px;gap:1px}
+.shell[data-mode=phone] .dock-tab {height:44px}
+.shell[data-mode=phone] .dock-tabs .close-panel {width:44px;height:44px}
+.shell[data-mode=phone] .time {height:clamp(160px,var(--h-timeline),min(60dvh,calc(var(--usable-height,100dvh) - 236px)))}
+.shell[data-mode=phone] .tl-labels {width:clamp(112px,36vw,166px)}
+.shell[data-mode=phone] .tl-label {padding-inline:5px;gap:3px}
+.shell[data-mode=phone] .tl-label .chip {display:none}
+.shell[data-mode=phone] .tl-label.sub {padding-left:14px}
+.shell[data-mode=phone] .time-bar {height:48px}
+.shell[data-mode=phone] .time-bar :is(.btn,.transport button) {min-width:34px;height:36px}
+.shell[data-mode=phone] .time-grip {height:11px;top:-6px}
+.shell[data-mode=phone] .time-grip::after {opacity:1;top:3px;width:58px;height:4px}
+.shell[data-mode=phone] .dock-body {scrollbar-gutter:auto}
+
+@media (max-width:550px), (pointer:coarse) {
+  .menu-item {min-height:44px}
+  .modal .btn:not(.icon) {min-height:40px}
+  .dock-body :is(.field,.fmt,.vector-fields input,.vector-fields select,.btn:not(.icon)) {min-height:38px}
+  .dock-body .layer {min-height:44px}
+  .dock-body .layer .eye,.dock-body .layer .lock {width:36px;height:38px}
+  .dock-body input:focus,.dock-body textarea:focus {font-size:16px}
+  .dock-body .btn.brand.tall {min-height:44px}
+  .modal-head,.modal-body,.modal-foot {padding:12px}
+  .modal .ease-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tl-label .tw,.tl-label .eye {width:22px;height:24px}
+  .tl-key::before {inset:-8px}
+  #toasts {max-width:calc(100vw - 24px);right:12px;bottom:max(62px,env(safe-area-inset-bottom))}
+}
+@media (max-width:385px) {
+  .dock-tab span:first-child {display:none}
+  .shell[data-mode=phone] .stage-strip .tool-hint {display:none}
+  .shell[data-mode=phone] .top .btn.icon {width:40px;min-width:40px}
+}
+@media (orientation:landscape) and (max-height:500px) {
+  .shell[data-mode=phone] {
+    --rail:48px;
+    grid-template-columns:var(--rail) minmax(0,1fr) var(--panel-width);
+    grid-template-rows:44px minmax(0,1fr) auto auto;
+    grid-template-areas:"top top top" "rail stage dock" "rail time dock" "access access access"
   }
-  .status .sfoot {
-    display: none;
-  }
+  .shell[data-mode=phone].focused {--rail:0px}
+  .shell[data-mode=phone] .rail {height:auto;padding:0;flex-direction:column;overflow-x:hidden;overflow-y:auto}
+  .shell[data-mode=phone] .rail-group {flex-direction:column;padding:2px 0;border:0}
+  .shell[data-mode=phone] .compact-nav button {flex-direction:row;gap:6px;min-height:40px}
+  .shell[data-mode=phone] .dock {height:auto;border-left:1px solid var(--line)}
+  .shell[data-mode=phone] .time {height:clamp(114px,var(--h-timeline),45dvh)}
+  .shell[data-mode=phone] .stage-strip .tool-hint {display:none}
+  .shell[data-mode=phone] .dock-tab span:first-child {display:none}
+  .shell[data-mode=phone] .top .doc-name {max-width:320px;margin-right:auto}
+}
+.shell.keyboard .compact-nav,.shell.keyboard:not([data-mode=desk]) .rail {display:none}
+.shell.keyboard .dock {height:auto}
+.shell[data-mode=phone].keyboard.with-dock {
+  grid-template-columns:minmax(0,1fr);grid-template-rows:48px minmax(0,1fr);grid-template-areas:"top" "dock"
+}
+.shell[data-mode=phone].keyboard.with-dock .stage {display:none}
+
+.shell[data-mode=phone] .dock-tabs [aria-selected=false] {display:none}
+.shell[data-mode=phone] .dock-tabs .dock-tab {justify-content:flex-start; padding-left:12px;pointer-events:none}
+.shell[data-mode=phone] .dock-tab[aria-selected=true]::after {display:none}
+.shell[data-mode=phone] .dock-tab[aria-selected=true] {font-weight:650}
+.shell[data-mode=phone] .dock-tabs .close-panel {margin-left:auto}
+.shell[data-mode=phone] .dock-tabs {background:var(--surface-2)}
+.shell[data-mode=phone] .dock-body {padding-bottom:env(safe-area-inset-bottom)}
+@media (orientation:portrait) and (min-height:740px) {
+  .shell[data-mode=phone] .time {height:clamp(160px,var(--h-timeline,280px),60dvh)}
 }

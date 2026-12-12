@@ -7,6 +7,13 @@
  */
 
 export const ICONS = {
+  studio: '<path d="M19 5H9a4 4 0 0 0 0 8h6a3 3 0 0 1 0 6H5" stroke-width="2.2"/><rect x="16.5" y="2.5" width="5" height="5" rx=".8" fill="currentColor" stroke="none"/><circle cx="4.5" cy="19" r="2.4" stroke="none" fill="currentColor"/>',
+  flag: '<path d="M5 21V4m0 1c5-5 9 4 15-1v10c-6 4-10-5-15 0"/>',
+  arrowUp: '<path d="M12 20V4M5 11l7-7 7 7"/>',
+  arrowDown: '<path d="M12 4v16M5 13l7 7 7-7"/>',
+  move:'<path d="M3 12h18M12 3v18m-4-4 4 4 4-4M8 7l4-4 4 4m1 1 4 4-4 4M7 8l-4 4 4 4"/>',
+  radio:'<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  cloud:'<path d="M6 18a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 1 1 0 8Z"/>',
   /* ---- tools ---- */
   cursor: '<path d="M5 3.5 18.5 12l-5.6 1.6L10.6 19z"/>',
   pen: '<path d="M4 20l1.2-4.2L15.9 5.1a2 2 0 0 1 2.8 0l.2.2a2 2 0 0 1 0 2.8L8.2 18.8z"/><path d="M14.4 6.6l3 3"/>',
@@ -23,6 +30,7 @@ export const ICONS = {
   hand: '<path d="M8 12V6.5a1.5 1.5 0 0 1 3 0V11"/><path d="M11 10.5V5.5a1.5 1.5 0 0 1 3 0v5"/><path d="M14 10.5V7a1.5 1.5 0 0 1 3 0v7a6 6 0 0 1-6 6h-1a6 6 0 0 1-6-6v-2.5a1.5 1.5 0 0 1 3 0"/>',
   eyedropper: '<path d="M18.5 3.5a2.1 2.1 0 0 1 3 3L17 11l-4-4z"/><path d="M15 8 6 17v3h3l9-9"/>',
   eraser: '<path d="M8 20h11"/><path d="M15.5 4.5 19.5 8.5 11 17H5.5l-1-1z"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.3"/><path d="M15.2 15.2 20 20"/>',
   zoom: '<circle cx="11" cy="11" r="6.2"/><path d="M15.5 15.5 20 20"/><path d="M11 8.6v4.8M8.6 11h4.8"/>',
   ruler: '<rect x="2.5" y="8" width="19" height="8" rx="1.5"/><path d="M6.5 8v3M10.5 8v4M14.5 8v3M18.5 8v4"/>',
   vector: '<rect x="3" y="3" width="5" height="5" rx="1"/><rect x="16" y="16" width="5" height="5" rx="1"/><path d="M8 5.5h5a4 4 0 0 1 4 4v6"/>',
@@ -33,6 +41,7 @@ export const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
   fit: '<path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9"/><path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9"/><path d="M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15"/><path d="M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/>',
+  history: '<path d="M3 4v6h6M3.6 9a9 9 0 1 1 .4 7M12 7v5l3 2"/>',
   grid: '<path d="M4 9.5h16M4 14.5h16M9.5 4v16M14.5 4v16"/><rect x="4" y="4" width="16" height="16" rx="1.5"/>',
   magnet: '<path d="M6 4v8a6 6 0 0 0 12 0V4"/><path d="M6 9h4M14 9h4"/>',
   target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.2"/>',

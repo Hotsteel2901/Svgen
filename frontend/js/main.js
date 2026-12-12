@@ -1,3 +1,4 @@
+import { StudioKit } from "./ui/kit.js";
 /**
  * Entry point.
  *
@@ -6,10 +7,9 @@
  */
 
 import { initI18n, t, applyI18n } from "./i18n/index.js";
-import { Scene, blankDocument } from "./core/scene.js";
+import { Scene } from "./core/scene.js";
 import { History } from "./core/history.js";
-import { createElement } from "./core/elements.js";
-import { setElementKey as setKeyframe } from "./core/anim.js";
+import { eclipse } from "./core/example.js";
 import { Stage } from "./ui/stage.js";
 import { ToolController } from "./tools/index.js";
 import { App } from "./ui/app.js";
@@ -20,7 +20,9 @@ import { Dock } from "./ui/dock.js";
 import { theme, closeMenu } from "./ui/shell.js";
 import { installInputCapture } from "./ui/input.js";
 
-const AUTOSAVE_KEY = "svgen.scene.v2";
+import { actionFor, dispatch } from "./core/shortcuts.js";
+import { Workspace } from "./ui/layout.js";
+import { Drafts } from "./core/projects.js";
 
 let app = null;
 
@@ -30,7 +32,9 @@ function boot() {
   initI18n();
   theme.init();
 
-  const scene = new Scene(restoreDoc() || blankDocument());
+  const drafts = new Drafts();
+  let first = false;
+  const scene = new Scene(drafts.boot(() => { first = true; return eclipse(); }));
   const history = new History(scene);
 
   const stage = new Stage(scene, document.getElementById("stage-host"));
@@ -39,6 +43,7 @@ function boot() {
 
   app = new App({
     scene,
+    drafts,
     history,
     stage,
     onEvent: (name, payload) => {
@@ -51,23 +56,28 @@ function boot() {
   stage.app = app;
   window.__svgen = app;
 
+  app.kit=new StudioKit(app);
   app.attach({
     rail: new Rail(app, document.getElementById("rail")),
     topbar: new TopBar(app, document.getElementById("topbar")),
     timeline: new Timeline(app, document.getElementById("timeline")),
     dock: new Dock(app, document.getElementById("dock")),
   });
+  app.layout=new Workspace(app);
+  for(const k of ["selection","tool","edit-mode"])app.on(k,()=>app.stage.syncHint());
+  app.scene.on("warning",message=>app.toastMessage(message,"err"));
   app.start();
 
   applyI18n();
   document.getElementById("status-foot").textContent = t("about.fontShort");
-  document.getElementById("app-version").textContent = "v2.0";
+  document.getElementById("app-version").textContent = "Studio";
 
   bindKeyboard(app);
   bindGlobalUI(app);
   installInputCapture(app, document.getElementById("shell"));
 
-  if (!scene.doc.elements.length) demoScene(app);
+  if (first) app.persist();
+  if (drafts.error) app.notifyDraftFailure();
 
   app.on("playing", (playing) => {
     document.getElementById("shell").classList.toggle("is-playing", playing);
@@ -84,10 +94,14 @@ function boot() {
   });
 
   function rebuild() {
+    setStatus("");
     app.rail.render();
     app.topbar.render();
     app.timeline.render();
     app.dock.rebuild();
+    app.layout.rebuild();
+    app.stage.rulerHints();
+    app.stage.localize();
     applyI18n();
     document.getElementById("status-foot").textContent = t("about.fontShort");
     requestAnimationFrame(() => {
@@ -95,19 +109,6 @@ function boot() {
       app.stage.syncHint();
       app.topbar.syncAll();
     });
-  }
-}
-
-function restoreDoc() {
-  try {
-    const raw = localStorage.getItem(AUTOSAVE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    const doc = parsed.scene || parsed;
-    if (!doc || !Array.isArray(doc.elements) || !doc.elements.length) return null;
-    return doc;
-  } catch {
-    return null;
   }
 }
 
@@ -123,258 +124,59 @@ function setStatus(message) {
   }, 7000);
 }
 
-/* ---------------------------------------------------------------- demo */
-
-/** A small scene so the canvas is never a mystery on first run. */
-function demoScene(instance) {
-  const doc = instance.scene.doc;
-  const make = (type, overrides) => Object.assign(createElement(type), overrides);
-
-  doc.canvas.background = "#12141a";
-
-  const ground = make("rect", {
-    x: doc.canvas.width / 2,
-    y: doc.canvas.height - 72,
-    w: doc.canvas.width - 160,
-    h: 78,
-    rx: 24,
-    fill: "#20242c",
-    stroke: "#343a44",
-    strokeWidth: 2,
-    name: t("demo.ground"),
-  });
-
-  const sun = make("ellipse", {
-    x: doc.canvas.width - 230,
-    y: 200,
-    w: 180,
-    h: 180,
-    fill: "#ffcf5c",
-    name: t("demo.sun"),
-  });
-
-  const star = make("star", {
-    x: 280,
-    y: 180,
-    w: 96,
-    h: 96,
-    sides: 5,
-    innerRatio: 0.45,
-    fill: "#6fc7ff",
-    name: t("demo.star"),
-  });
-  setKeyframe(sun, "rotation", 0, 0);
-  setKeyframe(sun, "rotation", 2.4, 360);
-  setKeyframe(star, "rotation", 0, 0);
-  setKeyframe(star, "rotation", 2.4, -360);
-  setKeyframe(star, "opacity", 0, 0);
-  setKeyframe(star, "opacity", 0.6, 1);
-
-  const ball = make("ellipse", {
-    x: 240,
-    y: 220,
-    w: 112,
-    h: 112,
-    fill: "#cbff4d",
-    name: t("demo.ball"),
-  });
-  setKeyframe(ball, "x", 0, 200);
-  setKeyframe(ball, "x", 0.6, doc.canvas.width / 2);
-  setKeyframe(ball, "x", 1.2, doc.canvas.width - 320);
-  setKeyframe(ball, "x", 1.8, doc.canvas.width / 2);
-  setKeyframe(ball, "x", 2.4, 200);
-  setKeyframe(ball, "y", 0, 180);
-  setKeyframe(ball, "y", 0.3, doc.canvas.height - 250);
-  setKeyframe(ball, "y", 0.6, 180);
-  setKeyframe(ball, "y", 0.9, doc.canvas.height - 250);
-  setKeyframe(ball, "y", 1.2, 180);
-  setKeyframe(ball, "y", 1.5, doc.canvas.height - 250);
-  setKeyframe(ball, "y", 1.8, 180);
-  setKeyframe(ball, "y", 2.1, doc.canvas.height - 250);
-  setKeyframe(ball, "y", 2.4, 180);
-  setKeyframe(ball, "rotation", 0, 0);
-  setKeyframe(ball, "rotation", 2.4, 720);
-
-  const title = make("text", {
-    x: doc.canvas.width / 2,
-    y: 118,
-    text: t("demo.title"),
-    fontSize: 92,
-    fill: "#edeff3",
-    stroke: null,
-    name: t("demo.titleLayer"),
-  });
-
-  instance.scene.mutate("demo", (d) => {
-    d.elements = [ground, sun, star, ball, title];
-    d.selection = [];
-  });
-  instance.history.clear();
-  instance.dirty = false;
-  instance.emit("dirty");
-}
-
 /* ---------------------------------------------------------------- keyboard */
 
 function bindKeyboard(instance) {
-  const TOOL_KEYS = {
-    v: "select", h: "hand", i: "eyedropper",
-    p: "pen", b: "path", t: "text",
-    r: "rect", u: "rounded", o: "ellipse", l: "line", a: "arrow", g: "polygon", s: "star",
-  };
-
   window.addEventListener("keydown", (evt) => {
-    if (!instance.scene) return;
+    if (!instance.scene || evt.isComposing || evt.keyCode === 229 || document.querySelector(".scrim")) return;
     const target = evt.target;
     const tag = (target?.tagName || "").toLowerCase();
     const typing = tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable;
     const mod = evt.ctrlKey || evt.metaKey;
     const key = evt.key;
-    const lower = key.toLowerCase();
 
+    if(target.closest?.(".menu,.cp-panel"))return;
+    if (!typing && instance.timeline.handleKey(evt)) {evt.preventDefault();return;}
     if (key === "Escape") {
       closeMenu();
-      if (instance.tools.penPoints) instance.tools.cancelGesture();
-      else instance.tools.cancelGesture();
+      if (instance.tools.gesture || instance.tools.penPoints) instance.tools.cancelGesture();
+      else if (instance.tools.editor.active()) {
+        instance.tools.editor.reset();
+        instance.tools.editor.refresh();
+      }
+      else if(!typing)instance.layout.escape();
       if (typing) target.blur();
       return;
     }
-    if (typing) return;
+    if (typing || ((key === " " || key === "Enter") && target.closest?.("button"))) return;
 
-    /* --- history & files --- */
-    if (mod && lower === "z") {
+    if ((key===" " || key==="Enter") && instance.tools.penPoints) {
       evt.preventDefault();
-      if (evt.shiftKey) instance.redo();
-      else instance.undo();
-      return;
-    }
-    if (mod && lower === "y") {
-      evt.preventDefault();
-      instance.redo();
-      return;
-    }
-    if (mod && evt.shiftKey && lower === "s") {
-      evt.preventDefault();
-      instance.saveProject();
-      return;
-    }
-    if (mod && lower === "s") {
-      evt.preventDefault();
-      instance.saveProject();
-      return;
-    }
-    if (mod && evt.shiftKey && lower === "o") {
-      evt.preventDefault();
-      instance.importSvg();
-      return;
-    }
-    if (mod && lower === "o") {
-      evt.preventDefault();
-      instance.openProject();
-      return;
-    }
-    if (mod && lower === "e") {
-      evt.preventDefault();
-      instance.openDock("export");
-      return;
-    }
-    if (mod && lower === "a") {
-      evt.preventDefault();
-      instance.selectAll();
-      return;
-    }
-    if (mod && lower === "c") {
-      evt.preventDefault();
-      instance.copySelection();
-      return;
-    }
-    if (mod && lower === "v") {
-      evt.preventDefault();
-      instance.paste();
-      return;
-    }
-    if (mod && lower === "d") {
-      evt.preventDefault();
-      instance.duplicateSelection();
-      return;
-    }
-    if (mod && lower === "l") {
-      evt.preventDefault();
-      instance.scene.mutate("loop", (doc) => {
-        doc.loop = !doc.loop;
-      });
-      instance.timeline.refresh();
-      return;
-    }
-    if (mod && lower === "0") {
-      evt.preventDefault();
-      instance.stage.setZoom(1);
-      return;
-    }
-    if (mod && (key === "=" || key === "+")) {
-      evt.preventDefault();
-      instance.stage.zoomBy(1.25);
-      return;
-    }
-    if (mod && key === "-") {
-      evt.preventDefault();
-      instance.stage.zoomBy(1 / 1.25);
-      return;
-    }
-    if (mod && (key === "'" || key === '"')) {
-      evt.preventDefault();
-      instance.toggleGrid();
-      return;
-    }
-    if (mod && evt.shiftKey && lower === "o") return;
-    if (mod) return;
-
-    /* --- playback & navigation --- */
-    if (key === " ") {
-      evt.preventDefault();
-      if (evt.repeat) return;
-      if (instance.tools.penPoints) {
-        instance.tools.finishCurve();
-        return;
-      }
-      instance.spaceDown = true;
-      instance.stage.canvas.style.cursor = "grab";
-      return;
-    }
-    if (evt.shiftKey && key === "!") {
-      instance.stage.fit();
-      return;
-    }
-    if (key === "[") {
-      instance.timeline.jumpKey(-1);
-      return;
-    }
-    if (key === "]") {
-      instance.timeline.jumpKey(1);
-      return;
-    }
-    if (key === "Home") {
-      instance.setTime(0);
-      return;
-    }
-    if (key === "End") {
-      instance.setTime(instance.scene.doc.canvas.duration);
-      return;
-    }
-    if (key === "Enter" && instance.tools.penPoints) {
       instance.tools.finishCurve();
       return;
     }
-    if (key === "Delete" || key === "Backspace") {
+    const slot=instance.kit.slots.resolve(evt);
+    if(slot){
       evt.preventDefault();
-      instance.deleteSelection();
+      if(!evt.repeat && !instance.tools.gesture && !instance.tools.penPoints)instance.kit.runSlot(slot);
       return;
     }
-    if (key === "?" || key === "F1") {
+    const action=actionFor(evt);
+    if(action){
+      if (action==="draw.center" && (instance.tools.tool==="select" || instance.tools.tool==="hand")) return;
       evt.preventDefault();
-      instance.openDock("about");
+      if(action==="tl.play"){
+        if(evt.repeat)return;
+        instance.spaceDown=true;
+        instance.spaceUsed=false;
+        instance.spaceAt=performance.now();
+        instance.stage.canvas.style.cursor="grab";
+      }else if(!evt.repeat || action==="tl.nextFrame" || action==="tl.prevFrame"){
+        dispatch(instance,action);
+      }
       return;
     }
+    if(mod || evt.altKey)return;
 
     /* --- arrows: nudge or scrub --- */
     if (key === "ArrowLeft" || key === "ArrowRight" || key === "ArrowUp" || key === "ArrowDown") {
@@ -388,26 +190,18 @@ function bindKeyboard(instance) {
       return;
     }
 
-    if (lower === "k") {
-      evt.preventDefault();
-      instance.timeline.toggleKeyAtPlayhead();
-      return;
-    }
-    if (evt.shiftKey && lower === "b") {
-      evt.preventDefault();
-      instance.fillCanvas();
-      return;
-    }
-    if (lower === "x") {
-      instance.swapColors();
-      return;
-    }
-    if (TOOL_KEYS[lower]) instance.setTool(TOOL_KEYS[lower]);
   });
 
+  window.addEventListener("blur", () => {
+    instance.spaceDown = false;
+    instance.stage.canvas.style.cursor = "";
+  });
   window.addEventListener("keyup", (evt) => {
-    if (evt.key === " ") {
+    if (evt.key === " " && instance.spaceDown) {
       instance.spaceDown = false;
+      if (!instance.spaceUsed && performance.now() - instance.spaceAt < 400 && !document.querySelector(".scrim")) {
+        instance.togglePlay();
+      }
       if (!instance.tools.gesture) instance.stage.canvas.style.cursor = "";
     }
   });
@@ -428,11 +222,12 @@ function bindGlobalUI(instance) {
     if (!file) return;
     evt.preventDefault();
     try {
+      if (file.size > 32*1024**2) throw new RangeError("32 MiB max / 最大 32 MiB");
       const text = await file.text();
-      if (file.name.endsWith(".json")) {
+      if (/\.json$/i.test(file.name)) {
         const parsed = JSON.parse(text);
-        instance.loadDocument(parsed.scene || parsed, file.name);
-      } else if (file.name.endsWith(".svg")) {
+        await instance.loadDocument(parsed, file.name);
+      } else if (/\.svg$/i.test(file.name)) {
         instance.importSvgText(text, file.name);
       }
     } catch (err) {
@@ -440,8 +235,14 @@ function bindGlobalUI(instance) {
     }
   });
 
+  const flush = () => {
+    if (instance.drafts.state === "waiting") instance.persist();
+  };
+  window.addEventListener("pagehide", flush);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
   window.addEventListener("beforeunload", (evt) => {
-    if (!instance.dirty) return undefined;
+    if (instance.drafts.state === "waiting") instance.persist();
+    if (!instance.dirty || instance.drafts.state === "saved") return undefined;
     evt.preventDefault();
     evt.returnValue = "";
     return "";

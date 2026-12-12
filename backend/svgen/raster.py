@@ -10,9 +10,9 @@ instead.
 
 import math
 import re
-import xml.etree.ElementTree as ET
 
-from .escape import parse_color, strip_units, parse_float_list
+from .escape import parse_color, parse_float_list, strip_units
+from .framecache import LAYER_BYTES, MAX_LAYERS, check_surface, source_root
 
 SUPERSAMPLE = 2
 
@@ -101,16 +101,18 @@ class Canvas:
             return
         if a <= 0:
             return
-        da = a / 255.0
-        sa = 1.0 - da
-        self.buf[idx] = int(r * da + self.buf[idx] * sa)
-        self.buf[idx + 1] = int(g * da + self.buf[idx + 1] * sa)
-        self.buf[idx + 2] = int(b * da + self.buf[idx + 2] * sa)
-        self.buf[idx + 3] = min(255, self.buf[idx + 3] + a)
+        # Keep the buffer in unassociated RGBA. Premultiply only for the
+        # source-over sum; alpha is coverage, not an additive channel.
+        src = a * 255
+        dst = self.buf[idx + 3] * (255 - a)
+        total = src + dst
+        for i, ch in enumerate((r, g, b)):
+            self.buf[idx+i] = (ch * src + self.buf[idx+i] * dst + total // 2) // total
+        self.buf[idx+3] = (total + 127) // 255
 
     def paint_span(self, y, x0, x1, painter):
-        x0i = max(0, int(math.floor(x0)))
-        x1i = min(self.w, int(math.ceil(x1)))
+        x0i = max(0, math.floor(x0))
+        x1i = min(self.w, math.ceil(x1))
         if x0i >= x1i or y < 0 or y >= self.h:
             return
         base = y * self.w * 4
@@ -122,6 +124,10 @@ class Canvas:
             if a <= 0:
                 continue
             idx = base + x * 4
+            if x == x0i or x == x1i-1:
+                # Integrate horizontal coverage of boundary samples, not
+                # merely whether the centre happens to lie inside.
+                a = int(a * max(0, min(x+1, x1) - max(x, x0)) + .5)
             self._blend(idx, r, g, b, a)
 
     def paint_rect(self, x, y, w, h, painter):
@@ -144,7 +150,7 @@ def parse_path(d):
     i = 0
     cur = None
     while i < len(tokens):
-        kind, num = tokens[i]
+        kind, _ = tokens[i]
         is_letter = False
         if kind:
             cur = kind
@@ -343,9 +349,14 @@ def cubic_arc_seg(cx, cy, rx, ry, phi, t1, t2):
     return (c1[0], c1[1], c2[0], c2[1], x2, y2)
 
 
+class _Subpath(list):
+    """Whether this particular contour has a close command, not the last contour."""
+    closed = False
+
+
 def flatten(cmds, start, tol=0.4):
     """Flatten into a list of closed-or-open polylines."""
-    pts = []
+    pts = _Subpath()
     subpaths = []
     x, y = start
     moved = False
@@ -354,7 +365,7 @@ def flatten(cmds, start, tol=0.4):
         if k == "M":
             if moved and pts:
                 subpaths.append(pts)
-            pts = [(c[1], c[2])]
+            pts = _Subpath([(c[1], c[2])])
             x, y = c[1], c[2]
             moved = True
         elif k == "L":
@@ -369,35 +380,46 @@ def flatten(cmds, start, tol=0.4):
         elif k == "Z":
             if pts and pts[0] != pts[-1]:
                 pts.append(pts[0])
-            subpaths.append(pts)
-            pts = []
-            x, y = start
+            if pts:
+                pts.closed = True
+                subpaths.append(pts)
+                x, y = pts[0]
+            pts = _Subpath()
             moved = False
     if pts:
         subpaths.append(pts)
     return subpaths
 
 
-def _flat_cubic(pts, p0, p1, p2, p3, tol):
-    d = (abs(p3[0] - p0[0]) + abs(p3[1] - p0[1]) + abs(p1[0] - p0[0]) + abs(p1[1] - p0[1]) + abs(p2[0] - p3[0]) + abs(p2[1] - p3[1]))
-    if d < tol * 4:
+def _flat_cubic(pts, p0, p1, p2, p3, tol, depth=0):
+    # Bound the maximum distance to linear interpolation by max |B''| / 8.
+    # A long straight segment needs one chord, not thousands of tiny dashes.
+    # Unlike distance to the infinite line, this also handles cusps/backtracking.
+    if len(pts) > 100_000 or depth > 18:
+        raise ValueError("Curve exceeds tessellation budget. Simplify this path.")
+    d1 = math.hypot(p0[0] - 2*p1[0] + p2[0], p0[1] - 2*p1[1] + p2[1])
+    d2 = math.hypot(p1[0] - 2*p2[0] + p3[0], p1[1] - 2*p2[1] + p3[1])
+    if .75 * max(d1, d2) <= tol:
         pts.append(p3)
         return
-    pm = _cubic_mid(p0, p1, p2, p3)
-    _flat_cubic(pts, p0, _mid(p0, p1), _mid3(p0, p1, p2), pm, tol)
-    _flat_cubic(pts, pm, _mid3(p1, p2, p3), _mid(p2, p3), p3, tol)
+    l, r = _mid3(p0, p1, p2), _mid3(p1, p2, p3)
+    pm = _mid(l, r)
+    _flat_cubic(pts, p0, _mid(p0, p1), l, pm, tol, depth+1)
+    _flat_cubic(pts, pm, r, _mid(p2, p3), p3, tol, depth+1)
 
 
-def _flat_quad(pts, p0, p1, p2, tol):
-    d = (abs(p2[0] - p0[0]) + abs(p2[1] - p0[1]) + abs(p1[0] - p0[0]) + abs(p1[1] - p0[1]))
-    if d < tol * 4:
+def _flat_quad(pts, p0, p1, p2, tol, depth=0):
+    if len(pts) > 100_000 or depth > 18:
+        raise ValueError("Curve exceeds tessellation budget. Simplify this path.")
+    d = math.hypot(p0[0] - 2*p1[0] + p2[0], p0[1] - 2*p1[1] + p2[1])
+    if .25 * d <= tol:
         pts.append(p2)
         return
     l = _mid(p0, p1)
     r = _mid(p1, p2)
     m = _mid(l, r)
-    _flat_quad(pts, p0, l, m, tol)
-    _flat_quad(pts, m, r, p2, tol)
+    _flat_quad(pts, p0, l, m, tol, depth+1)
+    _flat_quad(pts, m, r, p2, tol, depth+1)
 
 
 def _mid(p, q):
@@ -406,10 +428,6 @@ def _mid(p, q):
 
 def _mid3(p, q, r):
     return ((p[0] + 2 * q[0] + r[0]) / 4.0, (p[1] + 2 * q[1] + r[1]) / 4.0)
-
-
-def _cubic_mid(p0, p1, p2, p3):
-    return _mid(_mid(_mid(p0, p1), _mid(p1, p2)), _mid(_mid(p1, p2), _mid(p2, p3)))
 
 
 def path_to_polylines(d, start=(0.0, 0.0), tol=0.4):
@@ -440,22 +458,20 @@ def _build_edges(pts):
         else:
             e = (p1[1], p0[1], p1[0], (p0[0] - p1[0]) / (p0[1] - p1[1]), -1.0)
         edges.append(e)
-    edges.sort(key=lambda e: (e[0], e[2]))
     return edges
 
 
 def fill_polylines(canvas, subpaths, rule, painter):
+    """A path has one winding/parity accumulator, even with many contours."""
+    edges = []
     for pts in subpaths:
-        if len(pts) < 3:
-            continue
-        _fill_one(canvas, pts, rule, painter)
-
-
-def _fill_one(canvas, pts, rule, painter):
-    edges = _build_edges(pts)
+        if len(pts) >= 3 and all(math.isfinite(x) and math.isfinite(y) for x, y in pts):
+            edges.extend(_build_edges(pts))
     if not edges:
         return
-    xmin, ymin, xmax, ymax = polygon_bounds(pts)
+    edges.sort(key=lambda e: (e[0], e[2]))
+    ymin = edges[0][0]
+    ymax = max(e[1] for e in edges)
     y0 = max(0, int(math.floor(ymin)))
     y1 = min(canvas.h - 1, int(math.ceil(ymax)))
     if y0 > y1:
@@ -465,7 +481,8 @@ def _fill_one(canvas, pts, rule, painter):
     for y in range(y0, y1 + 1):
         yy = y + 0.5
         while ei < len(edges) and edges[ei][0] <= yy:
-            aet.append([edges[ei][2], edges[ei][1], edges[ei][3], edges[ei][4]])
+            low, high, x, slope, direction = edges[ei]
+            aet.append([x + (yy - low - 1) * slope, high, slope, direction])
             ei += 1
         # prune finished
         aet = [e for e in aet if e[1] > yy]
@@ -501,116 +518,10 @@ def _fill_one(canvas, pts, rule, painter):
 
 def stroke_polyline(canvas, pts, width, painter, linecap="butt", linejoin="miter", closed=False,
                     dasharray=None):
-    if width <= 0 or len(pts) < 2:
-        return
-    half = width / 2.0
-    if dasharray:
-        pattern = _dash_pattern(dasharray)
-        if pattern:
-            _stroke_dashed(canvas, pts, width, half, painter, linecap, linejoin, pattern)
-            return
-        # unusable pattern: ignore the dashes rather than spinning on them
-    _stroke_solid(canvas, pts, half, painter, linecap, linejoin, closed)
-
-
-def _stroke_solid(canvas, pts, half, painter, linecap, linejoin, closed):
-    for i in range(len(pts) - 1):
-        _stroke_segment(canvas, pts[i], pts[i + 1], half, painter)
-    if closed and len(pts) > 2 and pts[-1] != pts[0]:
-        _stroke_segment(canvas, pts[-1], pts[0], half, painter)
-    # caps / joins
-    if linecap == "round" or linejoin == "round":
-        for p in pts:
-            circle_path = _circle_poly(p[0], p[1], half, 20)
-            fill_polylines(canvas, [circle_path], "nonzero", painter)
-    elif linecap == "square":
-        pass  # square caps approximated by round (minor)
-    if closed:
-        if linejoin == "round":
-            circle_path = _circle_poly(pts[0][0], pts[0][1], half, 20)
-            fill_polylines(canvas, [circle_path], "nonzero", painter)
-
-
-def _stroke_segment(canvas, p0, p1, half, painter):
-    dx, dy = p1[0] - p0[0], p1[1] - p0[1]
-    length = math.hypot(dx, dy)
-    if length == 0:
-        return
-    nx, ny = -dy / length * half, dx / length * half
-    quad = [(p0[0] + nx, p0[1] + ny), (p0[0] - nx, p0[1] - ny),
-            (p1[0] - nx, p1[1] - ny), (p1[0] + nx, p1[1] + ny)]
-    fill_polylines(canvas, [quad], "nonzero", painter)
-
-
-def _dash_pattern(dash):
-    """Normalise a dash array: drop non-positive entries, make the count even.
-
-    Returns None when nothing usable is left (the caller then ignores the
-    dashes instead of looping on a zero-length pattern).
-    """
-    pattern = dash if isinstance(dash, list) else parse_float_list(dash)
-    pattern = [p for p in pattern if p > 0]
-    if not pattern:
-        return None
-    if len(pattern) % 2:
-        pattern = pattern * 2  # odd counts repeat, so a single entry alternates
-    return pattern
-
-
-_DASH_STEP_CAP = 1000000
-
-
-def _stroke_dashed(canvas, pts, width, half, painter, linecap, linejoin, pattern):
-    """Embroider a dashed polyline by walking it once, by arc length.
-
-    The dash phase is carried across vertices (so it does not restart per
-    segment) and every step consumes real distance, so the walk always
-    advances; a step cap keeps a pathological pattern from spinning.
-    """
-    period = sum(pattern)
-    if period <= 0:
-        return
-    total = 0.0
-    for i in range(1, len(pts)):
-        total += math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
-    max_steps = min(_DASH_STEP_CAP, 4 * int(total / min(pattern) + 2) + 4 * len(pts) + 64)
-    runs = []
-    run = None
-    travelled = 0.0
-    steps = 0
-    for i in range(1, len(pts)):
-        x0, y0 = pts[i - 1]
-        x1, y1 = pts[i]
-        dx, dy = x1 - x0, y1 - y0
-        seg = math.hypot(dx, dy)
-        if seg <= 0:
-            continue
-        ux, uy = dx / seg, dy / seg
-        pos = 0.0
-        while pos < seg and steps < max_steps:
-            phase = travelled % period
-            pi = 0
-            acc = 0.0
-            while pi + 1 < len(pattern) and acc + pattern[pi] <= phase:
-                acc += pattern[pi]
-                pi += 1
-            step = min(pattern[pi] - (phase - acc), seg - pos)
-            if step <= 0:
-                break
-            if pi % 2 == 0:
-                if run is None:
-                    run = [(x0 + ux * pos, y0 + uy * pos)]
-                run.append((x0 + ux * (pos + step), y0 + uy * (pos + step)))
-            elif run is not None:
-                runs.append(run)
-                run = None
-            pos += step
-            travelled += step
-            steps += 1
-    if run is not None and len(run) > 1:
-        runs.append(run)
-    for r in runs:
-        _stroke_solid(canvas, r, half, painter, linecap, linejoin, False)
+    from .rsops import _stroke_polys
+    dash = " ".join(map(str, dasharray)) if isinstance(dasharray, (tuple, list)) else dasharray
+    polys = _stroke_polys(pts, width, linecap, linejoin, closed, dash)
+    fill_polylines(canvas, polys, "nonzero", painter)
 
 
 def _circle_poly(cx, cy, r, n):
@@ -627,7 +538,7 @@ def _circle_poly(cx, cy, r, n):
 
 
 class Stop:
-    __slots__ = ("offset", "color")
+    __slots__ = ("color", "offset")
 
     def __init__(self, offset, color):
         self.offset = offset
@@ -653,10 +564,9 @@ def _sample_stops(stops, u, spread="pad"):
         if u >= _stop_offset(stops[-1]):
             return _stop_color(stops[-1])
     elif spread == "reflect":
-        u = abs(u)
+        u = 1.0 - abs(u % 2.0 - 1.0)
     elif spread == "repeat":
-        span = _stop_offset(stops[-1]) - _stop_offset(stops[0]) or 1.0
-        u = (u - _stop_offset(stops[0])) % span + _stop_offset(stops[0])
+        u %= 1.0
     for i in range(len(stops) - 1):
         s0, s1 = stops[i], stops[i + 1]
         o0, o1 = _stop_offset(s0), _stop_offset(s1)
@@ -675,44 +585,29 @@ def resolve_gradient(grad, bbox, mat):
     supersampled buffer coordinate space.
     """
     stops = [(s.offset, s.color) for s in grad["stops"]]
-    gmat = grad["transform"]
+    # Invert the *whole* transform. Projecting onto the transformed
+    # endpoints alone gives incorrect colours for skewed/non-square boxes.
     if grad["units"] == "objectBoundingBox":
-        # A caller may not have a measured object box (text lays its run out
-        # itself): fall back to the unit box instead of raising.
-        bx, by, bw, bh = bbox if bbox is not None else (0.0, 0.0, 1.0, 1.0)
-        if bw <= 0:
-            bw = 1.0
-        if bh <= 0:
-            bh = 1.0
-        if grad["kind"] == "linear":
-            x1, y1, x2, y2 = grad["params"]
-            p1 = gmat.xf(bx + x1 * bw, by + y1 * bh)
-            p2 = gmat.xf(bx + x2 * bw, by + y2 * bh)
-        else:
-            cx, cy, r = grad["params"]
-            pc = gmat.xf(bx + cx * bw, by + cy * bh)
-            rad = max(bw, bh) / 2.0 * r
-            p1 = (pc[0], pc[1])
-            p2 = (pc[0] + rad, pc[1])
-    else:
-        if grad["kind"] == "linear":
-            x1, y1, x2, y2 = grad["params"]
-            p1 = gmat.xf(x1, y1)
-            p2 = gmat.xf(x2, y2)
-        else:
-            cx, cy, r = grad["params"]
-            p1 = gmat.xf(cx, cy)
-            p2 = gmat.xf(cx + r, cy)
+        bx, by, bw, bh = bbox or (0.0, 0.0, 1.0, 1.0)
+        mat = mat.mul(Mat(bw or 1.0, 0, 0, bh or 1.0, bx, by))
+    m = mat.mul(grad["transform"])
+    det = m.a * m.d - m.b * m.c
+    if abs(det) < 1e-15:
+        det = 1.0
+    ia, ib, ic, id_ = m.d / det, -m.b / det, -m.c / det, m.a / det
     if grad["kind"] == "linear":
-        ax, ay = mat.xf(p1[0], p1[1])
-        bx2, by2 = mat.xf(p2[0], p2[1])
-        dx, dy = bx2 - ax, by2 - ay
-        len2 = dx * dx + dy * dy
-        return ("linear", (ax, ay, dx, dy, len2), grad["spread"], stops)
-    ax, ay = mat.xf(p1[0], p1[1])
-    bx2, by2 = mat.xf(p2[0], p2[1])
-    r = math.hypot(bx2 - ax, by2 - ay)
-    return ("radial", (ax, ay, r), grad["spread"], stops)
+        x, y, x2, y2 = grad["params"]
+        dx, dy = x2 - x, y2 - y
+        length2 = dx*dx + dy*dy
+        if not length2:
+            stops = stops[-1:]
+        params = (*m.xf(x, y), ia * dx + ib * dy, ic * dx + id_ * dy, length2)
+        return "linear", params, grad["spread"], stops
+    x, y, radius = grad["params"]
+    if radius <= 0:
+        radius, stops = 1.0, stops[-1:]
+    params = (*m.xf(x, y), ia / radius, ib / radius, ic / radius, id_ / radius)
+    return "ellipse", params, grad["spread"], stops
 
 
 def build_gradient_painter(kind, params, stops, spread="pad"):
@@ -725,6 +620,13 @@ def build_gradient_painter(kind, params, stops, spread="pad"):
                 u = 0.0
             else:
                 u = ((px - ax) * dx + (py - ay) * dy) / len2
+            return _sample_stops(stops, u, spread)
+    elif kind == "ellipse":
+        ax, ay, ia, ib, ic, id_ = params
+
+        def paint(px, py):
+            x, y = px - ax, py - ay
+            u = math.hypot(ia*x + ic*y, ib*x + id_*y)
             return _sample_stops(stops, u, spread)
     else:  # radial
         ax, ay, r = params
@@ -876,14 +778,14 @@ def draw_text(canvas, text, x, y, font_size, painter, anchor="start"):
 
 
 def _attr(el, name, default=None):
-    v = el.get(name)
-    if v is None and el.get("style"):
-        for part in el.get("style").split(";"):
-            if ":" in part:
-                k, val = part.split(":", 1)
-                if k.strip() == name:
-                    return val.strip()
-    return default if v is None else v
+    """Inline style wins over presentation attributes; the last value wins."""
+    style = el.get("style")
+    if style:
+        for part in reversed(style.split(";")):
+            key, colon, val = part.partition(":")
+            if colon and key.strip().lower() == name:
+                return val.strip()
+    return el.get(name, default)
 
 
 def _number(el, name, default):
@@ -891,157 +793,40 @@ def _number(el, name, default):
     return strip_units(v) if v is not None else default
 
 
-def _visible(el):
-    if _attr(el, "display") == "none":
-        return False
-    if _attr(el, "visibility") in ("hidden", "collapse"):
-        return False
-    return True
+class _PixelOps:
+    """Pixel sink for the same SVG walker and geometry as the native engine."""
 
-
-class _Renderer:
-    def __init__(self, root, defs, width, height, scale, mat, opacity=1.0, canvas=None):
-        self.root = root
-        self.defs = defs
-        self.width = width
-        self.height = height
-        self.scale = scale
-        self.mat = mat
-        self.opacity = opacity
+    def __init__(self, canvas, ss=SUPERSAMPLE):
         self.canvas = canvas
+        self.ss = ss
+        self.stack = []
 
-    def painter_for(self, el, fill_kind="fill", bbox=None):
-        """Return painter + opacity multiplier for fill or stroke."""
-        color_attr = _attr(el, fill_kind, "black")
-        op_attr = _attr(el, fill_kind + "-opacity")
-        op = 1.0 if op_attr is None else max(0.0, min(1.0, strip_units(op_attr)))
-        op *= self.opacity
-        if color_attr in (None, "none", ""):
-            return None, 0
-        g = None
-        if color_attr.startswith("url("):
-            rid = color_attr[4:color_attr.rfind(")")].lstrip("#").rstrip(")")
-            g = self.defs.get(rid)
-        if g is not None:
-            kind, params, spread, stops = resolve_gradient(g, bbox, self.mat)
-            painter = build_gradient_painter(kind, params, stops, spread)
+    def open_layer(self):
+        c = self.canvas
+        if len(self.stack) >= MAX_LAYERS or (len(self.stack) + 1) * len(c.buf) > LAYER_BYTES:
+            raise ValueError("Opacity layers exceed 128 MiB or 16 levels. Reduce size or depth.")
+        self.stack.append(c)
+        self.canvas = Canvas(c.w, c.h)
+
+    def close_layer(self, opacity):
+        buf = self.canvas.buf
+        self.canvas = self.stack.pop()
+        weight = round(255 * opacity)
+        for i in range(0, len(buf), 4):
+            alpha = (buf[i + 3] * weight + 127) // 255
+            if alpha:
+                self.canvas._blend(i, buf[i], buf[i+1], buf[i+2], alpha)
+
+    def fill_paths(self, paths, rule, spec, opacity):
+        kind, params, spread, stops, _ = spec
+        def attenuate(c):
+            return (*c[:3], min(255, int(c[3] * opacity)))
+        if kind == "flat":
+            painter = _flat_painter(attenuate(params))
         else:
-            c = parse_color(color_attr)
-            if c is None:
-                return None, 0
-            r, gg, b, a = c
-            # the colour's own alpha travels with the painter (it is applied to
-            # the sampled alpha once); only fill/stroke opacity multiplies here.
-            painter = _flat_painter((r, gg, b, a))
-        return painter, op
-
-    def render(self, el):
-        if not _visible(el):
-            return
-        tag = el.tag.rsplit("}", 1)[-1]
-        op_attr = _attr(el, "opacity")
-        sub_op = 1.0 if op_attr is None else max(0.0, min(1.0, strip_units(op_attr)))
-        m = parse_transform(_attr(el, "transform"), self.mat)
-        if tag == "g":
-            child_renderer = _Renderer(self.root, self.defs, self.width, self.height,
-                                       self.scale, m, self.opacity * sub_op, self.canvas)
-            for child in list(el):
-                child_renderer.render(child)
-            return
-        if tag in ("defs", "clipPath", "mask", "symbol", "title", "desc", "metadata", "style"):
-            return
-        if tag in ("linearGradient", "radialGradient"):
-            return  # handled through defs map
-        if tag in ("rect", "circle", "ellipse", "line", "polyline", "polygon", "path"):
-            subpaths = shape_subpaths(el, tag)
-            if not subpaths:
-                return
-            geom_bbox = None
-            local_pts = []
-            for sp in subpaths:
-                local_pts.extend(sp)
-            if local_pts:
-                xs = [p[0] for p in local_pts]
-                ys = [p[1] for p in local_pts]
-                geom_bbox = (min(xs), min(ys), max(xs), max(ys))
-            self._render_polys(el, subpaths, m, sub_op, geom_bbox)
-        elif tag == "text":
-            self._render_text(el, m, sub_op)
-
-    def _render_polys(self, el, subpaths, mat, sub_op, geom_bbox):
-        # transform local points
-        tpaths = []
-        for sp in subpaths:
-            tpaths.append([mat.xf(px, py) for px, py in sp])
-        # gradient resolution uses object bbox in user space -> build paintable
-        saved = self.mat
-        self.mat = mat
-        painter, op = self.painter_for(el, "fill", geom_bbox)
-        if painter is not None and op > 0:
-            def mkfill(p):
-                base_op = op * sub_op
-                def pt(x, y):
-                    c = p(x, y)
-                    if c is None:
-                        return None
-                    return (c[0], c[1], c[2], int(min(255, c[3] * base_op)))
-                return pt
-            fill_polylines(self.canvas, tpaths, _attr(el, "fill-rule", "nonzero"), mkfill(painter))
-        stroke_w = _number(el, "stroke-width", 0.0)
-        if _attr(el, "stroke") not in (None, "none", "") and stroke_w > 0:
-            sp, sop = self.painter_for(el, "stroke", geom_bbox)
-            if sp is not None and sop > 0:
-                dash = _attr(el, "stroke-dasharray")
-                dash_list = None
-                if dash and dash not in ("none",):
-                    dash_list = parse_float_list(dash)
-                base_op = sop * sub_op
-                def mkstr(p):
-                    def pt(x, y):
-                        c = p(x, y)
-                        if c is None:
-                            return None
-                        return (c[0], c[1], c[2], int(min(255, c[3] * base_op)))
-                    return pt
-                spp = mkstr(sp)
-                for poly in tpaths:
-                    stroke_polyline(self.canvas, poly, stroke_w * self.scale, spp,
-                                    _attr(el, "stroke-linecap", "butt"),
-                                    _attr(el, "stroke-linejoin", "miter"),
-                                    _is_closed(el), dash_list)
-        self.mat = saved
-
-    def _render_text(self, el, mat, sub_op):
-        text = (el.text or "")
-        for ch in list(el):
-            text += (ch.text or "")
-        if not text.strip():
-            return
-        font_size = _number(el, "font-size", 16.0)
-        x = _number(el, "x", 0)
-        y = _number(el, "y", 0)
-        dx = _number(el, "dx", 0)
-        anchor = _attr(el, "text-anchor", "start")
-        saved = self.mat
-        self.mat = mat
-        painter, op = self.painter_for(el, "fill",
-                                       text_run_box(text, x, y, font_size, anchor, dx))
-        self.mat = saved
-        if painter is None or op <= 0:
-            return
-        ax, ay = mat.xf(x + dx, y)
-        # glyph size follows the CTM (viewBox, ancestor transforms), not just
-        # the supersample factor
-        device_size = font_size * ctm_scale(mat)
-        def mk(p):
-            base_op = op * sub_op
-            def pt(xx, yy):
-                c = p(xx, yy)
-                if c is None:
-                    return None
-                return (c[0], c[1], c[2], int(min(255, c[3] * base_op)))
-            return pt
-        draw_text(self.canvas, text, ax, ay, device_size, mk(painter), anchor)
+            stops = [(pos, attenuate(c)) for pos, c in stops]
+            painter = build_gradient_painter(kind, params, stops, spread)
+        fill_polylines(self.canvas, paths, rule, painter)
 
 
 def _is_closed(el):
@@ -1056,6 +841,9 @@ def _is_closed(el):
 
 def _collect_defs(root):
     defs = {}
+    w, h, vb = _root_viewport(root)
+    box = parse_float_list(vb) if vb else []
+    w, h = box[2:] if len(box) == 4 else (w or 800, h or 600)
     for el in root.iter():
         tag = el.tag.rsplit("}", 1)[-1]
         if tag not in ("linearGradient", "radialGradient"):
@@ -1076,16 +864,21 @@ def _collect_defs(root):
             if c is None:
                 continue
             if so is not None:
-                c = (c[0], c[1], c[2], int(255 * max(0, min(1, strip_units(so)))))
+                c = (c[0], c[1], c[2], int(c[3] * max(0, min(1, strip_units(so) / (100 if "%" in so else 1)))))
             stops.append(Stop(off, c))
         stops.sort(key=lambda s: s.offset)
-        params = None
+        def coord(name, default, scale, el=el, units=units):
+            raw = el.get(name, default)
+            value = strip_units(raw)
+            if "%" in raw:
+                value *= (scale if units == "userSpaceOnUse" else 1) / 100
+            return value
         if tag == "linearGradient":
-            params = (strip_units(el.get("x1", "0%")), strip_units(el.get("y1", "0%")),
-                      strip_units(el.get("x2", "100%")), strip_units(el.get("y2", "0%")))
+            params = (coord("x1", "0%", w), coord("y1", "0%", h),
+                      coord("x2", "100%", w), coord("y2", "0%", h))
         else:
-            params = (strip_units(el.get("cx", "50%")), strip_units(el.get("cy", "50%")),
-                      strip_units(el.get("r", "50%")))
+            params = (coord("cx", "50%", w), coord("cy", "50%", h),
+                      coord("r", "50%", math.hypot(w, h)/math.sqrt(2)))
         defs[gid] = {"kind": "linear" if tag == "linearGradient" else "radial",
                      "params": params, "stops": stops, "spread": spread,
                      "units": units, "transform": transform, "bbox": None}
@@ -1101,7 +894,13 @@ def _root_viewport(root):
     return parse_length(w), parse_length(h), vb
 
 
-def shape_subpaths(el, tag):
+def _ellipse_segments(radius, tol):
+    # Sagitta <= r*pi²/(2n²). Multiples of four preserve exact extrema.
+    n = math.pi * math.sqrt(max(0, radius)/(2*tol))
+    return max(16, min(4096, 4*math.ceil(n/4)))
+
+
+def shape_subpaths(el, tag, tol=0.2):
     """Geometry for a shape element -> list of local-space polylines."""
     if tag == "rect":
         x = _number(el, "x", 0); y = _number(el, "y", 0)
@@ -1116,17 +915,18 @@ def shape_subpaths(el, tag):
                 x + w, y + h - ry, rx, ry, x + w - rx, y + h,
                 x + rx, y + h, rx, ry, x, y + h - ry,
                 x, y + ry, rx, ry, x + rx, y)
-            return path_to_polylines(d)
+            return path_to_polylines(d, tol=tol)
         return [[(x, y), (x + w, y), (x + w, y + h), (x, y + h)]]
     if tag == "circle":
         cx = _number(el, "cx", 0); cy = _number(el, "cy", 0); r = _number(el, "r", 0)
-        return [_circle_poly(cx, cy, r, 64)]
+        return [_circle_poly(cx, cy, r, _ellipse_segments(r,tol))]
     if tag == "ellipse":
         cx = _number(el, "cx", 0); cy = _number(el, "cy", 0)
         rx = _number(el, "rx", 0); ry = _number(el, "ry", 0)
         pts = []
-        for i in range(64):
-            a = 2 * math.pi * i / 64
+        n = _ellipse_segments(max(rx, ry), tol)
+        for i in range(n):
+            a = 2 * math.pi * i / n
             pts.append((cx + rx * math.cos(a), cy + ry * math.sin(a)))
         return [pts]
     if tag == "line":
@@ -1141,7 +941,7 @@ def shape_subpaths(el, tag):
             pts.append(pts[0])
         return [pts]
     if tag == "path":
-        return path_to_polylines(_attr(el, "d", ""))
+        return path_to_polylines(_attr(el, "d", ""), tol=tol)
     return []
 
 
@@ -1187,27 +987,32 @@ def viewport_matrix(width, height, vb_list, par="xMidYMid meet"):
                -vby * s + (height - vbh * s) * fy)
 
 
-def render_to_pixels(svg_text, width=None, height=None, background=None):
-    """Render SVG to a supersampled RGBA buffer. Returns (pw, ph, bytearray RGBA).
+def _half_size(buf, width, height):
+    """Premultiplied box filter with fast paths for flat and transparent spans."""
+    out = bytearray(width * height * 4)
+    stride = width * 8
+    dst = 0
+    for y in range(height):
+        start = 2 * y * stride
+        for i in range(start, start + stride, 8):
+            j = i + stride
+            a, b, c, d = buf[i+3], buf[i+7], buf[j+3], buf[j+7]
+            n = a + b + c + d
+            if n == 1020:
+                for ch in range(3):
+                    out[dst+ch] = (buf[i+ch]+buf[i+ch+4]+buf[j+ch]+buf[j+ch+4]) >> 2
+                out[dst+3] = 255
+            elif n:
+                for ch in range(3):
+                    out[dst+ch] = (buf[i+ch]*a+buf[i+ch+4]*b+buf[j+ch]*c+buf[j+ch+4]*d)//n
+                out[dst+3] = n >> 2
+            dst += 4
+    return out
 
-    `width`/`height` are the output pixel size; None means derive from the SVG.
-    """
-    try:
-        root = ET.fromstring(svg_text)
-    except ET.ParseError as exc:
-        raise ValueError("Invalid SVG: %s" % exc)
 
-    if root.tag.rsplit("}", 1)[-1] != "svg":
-        # allow fragment -> wrap
-        root = ET.Element("svg", {"xmlns": "http://www.w3.org/2000/svg",
-                                  "viewBox": "0 0 800 600", "width": "800", "height": "600"})
-        try:
-            root = ET.fromstring(svg_text)
-            if root.tag.rsplit("}", 1)[-1] != "svg":
-                raise ValueError("not an svg element")
-        except ET.ParseError:
-            raise ValueError("Invalid SVG")
-
+def render_to_pixels(svg_text, width=None, height=None, background=None, *, ss=SUPERSAMPLE, cache=None):
+    """Return unassociated RGBA pixels. Accept a string or a borrowed frame tree."""
+    root = source_root(svg_text)
     sw, sh, vb = _root_viewport(root)
     vb_list = parse_float_list(vb) if vb else None
     if width is None:
@@ -1220,51 +1025,55 @@ def render_to_pixels(svg_text, width=None, height=None, background=None):
     base = viewport_matrix(width, height, vb_list,
                            root.get("preserveAspectRatio", "xMidYMid meet"))
 
-    S = SUPERSAMPLE
+    check_surface(width, height, ss)
+    S = ss
     # map user coordinates -> supersampled buffer space
     base = Mat(base.a * S, base.b * S, base.c * S, base.d * S, base.e * S, base.f * S)
 
     pw, ph = width * S, height * S
     canvas = Canvas(pw, ph)
-    defs = _collect_defs(root)
-    # bake gradient bboxes lazily via objectBoundingBox -> we approximate
-    renderer = _Renderer(root, defs, width, height, S, base, 1.0, canvas)
-    for child in list(root):
-        renderer.render(child)
+    defs = cache.definitions(root, _collect_defs) if cache else _collect_defs(root)
+    from .rsops import walk_root
+    walk_root(root, defs, base, _PixelOps(canvas, S), S, cache)
 
     # downsample: box filter accumulated in premultiplied space, then
     # un-premultiplied, so partly covered pixels keep their colour instead of
     # fading towards black (dark fringes on transparent edges).
-    out = bytearray(width * height * 4)
-    buf = canvas.buf
-    cnt = S * S
-    for oy in range(height):
-        for ox in range(width):
-            r = g = b = a = 0
-            for sy in range(S):
-                for sx in range(S):
-                    idx = ((oy * S + sy) * pw + (ox * S + sx)) * 4
-                    sa = buf[idx + 3]
-                    r += buf[idx] * sa
-                    g += buf[idx + 1] * sa
-                    b += buf[idx + 2] * sa
-                    a += sa
-            idx = (oy * width + ox) * 4
-            if a:
-                out[idx] = r // a
-                out[idx + 1] = g // a
-                out[idx + 2] = b // a
-            out[idx + 3] = a // cnt
+    if S == 1:
+        out = canvas.buf
+    elif S == 2:
+        out = _half_size(canvas.buf, width, height)
+    else:
+        out = bytearray(width * height * 4)
+        buf = canvas.buf
+        cnt = S * S
+        for oy in range(height):
+            for ox in range(width):
+                r = g = b = a = 0
+                for sy in range(S):
+                    for sx in range(S):
+                        idx = ((oy * S + sy) * pw + (ox * S + sx)) * 4
+                        sa = buf[idx + 3]
+                        r += buf[idx] * sa
+                        g += buf[idx + 1] * sa
+                        b += buf[idx + 2] * sa
+                        a += sa
+                idx = (oy * width + ox) * 4
+                if a:
+                    out[idx] = r // a
+                    out[idx + 1] = g // a
+                    out[idx + 2] = b // a
+                out[idx + 3] = a // cnt
 
     if background:
         bg = parse_color(background)
         if bg:
-            br, bg_, bb, ba = bg
-            for i in range(width * height):
-                idx = i * 4
-                da = ba / 255.0
-                out[idx] = int(br * da + out[idx] * (1 - da))
-                out[idx + 1] = int(bg_ * da + out[idx + 1] * (1 - da))
-                out[idx + 2] = int(bb * da + out[idx + 2] * (1 - da))
-                out[idx + 3] = max(out[idx + 3], ba)
+            for idx in range(0, len(out), 4):
+                src = out[idx+3] * 255
+                dst = bg[3] * (255 - out[idx+3])
+                total = src + dst
+                if total:
+                    for i in range(3):
+                        out[idx+i] = (src*out[idx+i] + dst*bg[i] + total//2)//total
+                    out[idx+3] = (total+127)//255
     return width, height, out

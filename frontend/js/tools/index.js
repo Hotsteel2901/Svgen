@@ -1,3 +1,4 @@
+import { onStage } from "../core/exposure.js";
 /**
  * Interaction: selection, transform handles, shape drafting, freehand, curves,
  * text placement and the eyedropper.
@@ -10,6 +11,7 @@
 
 import {
   createElement,
+  applySize,
   hitTest,
   localBounds,
   measureText,
@@ -20,7 +22,10 @@ import {
   toScene,
   FONT_STACK,
 } from "../core/elements.js";
-import { HANDLES, handlePoint, worldCorners } from "../core/render.js";
+import { selectLayer,guideTargets,snapGuide } from "../core/arrange.js";
+import { DirectEditor } from "./edit.js";
+import { putKey } from "../core/anim.js";
+import { HANDLES, handlePoint, worldCorners, upVector } from "../core/render.js";
 import { clamp } from "../core/util.js";
 import { computeResize, createResizeGesture } from "../core/resize.js";
 
@@ -45,6 +50,7 @@ export class ToolController {
     this.draft = null;
     this.penPoints = null;
     this.cursorOverride = null;
+    this.editor = new DirectEditor(this);
   }
 
   attachApp(app) {
@@ -57,6 +63,8 @@ export class ToolController {
     if (id === this.tool) return;
     this.cancelGesture();
     this.tool = id;
+    this.editor.reset();
+    this.editor.refresh();
     this.updateCursor(this.stage.pointer);
     this.onEvent("tool", id);
   }
@@ -84,6 +92,7 @@ export class ToolController {
     else if (this.tool === "text") canvas.classList.add("tool-text");
     else if (this.tool === "eyedropper") canvas.style.cursor = "crosshair";
     else if (this.tool === "select" && p) {
+      if(this.editor.hit(p)) { canvas.style.cursor="grab"; return; }
       const handle = this.hoverHandle(p);
       if (handle) canvas.style.cursor = HANDLE_CURSOR[handle] || "default";
     }
@@ -103,21 +112,20 @@ export class ToolController {
     const doc = this.scene.doc;
     if (doc.selection.length !== 1) return [];
     const el = this.scene.element(doc.selection[0]);
-    if (!el || el.locked) return [];
+    if (!el || el.locked || !onStage(el,doc.time)) return [];
     const r = this.stage.renderer.resolve(el, doc.time);
     const corners = worldCorners(r);
     const pts = HANDLES.map((id) => ({ id, p: handlePoint(r, id, corners) }));
     const topMid = [(corners[0][0] + corners[1][0]) / 2, (corners[0][1] + corners[1][1]) / 2];
-    const rad = ((r.rotation || 0) * Math.PI) / 180;
-    const up = [-Math.sin(rad), -Math.cos(rad)];
+    const up = upVector(r.rotation).map(v => v * (r.scaleY < 0 ? -1 : 1));
     const tol = 30 / this.stage.view.zoom;
     pts.push({ id: "rotate", p: [topMid[0] + up[0] * tol, topMid[1] + up[1] * tol] });
     return pts;
   }
 
   hoverHandle(p) {
-    if (!p || this.tool !== "select") return null;
-    const tol = 7 / this.stage.view.zoom;
+    if (!p || this.tool !== "select" || this.editor.active()) return null;
+    const tol = (p.touch ? 15 : 7) / this.stage.view.zoom;
     for (const { id, p: hp } of this.handlePoints()) {
       if (Math.hypot(p.sceneX - hp[0], p.sceneY - hp[1]) <= tol) return id;
     }
@@ -129,7 +137,7 @@ export class ToolController {
     const tol = 5 / this.stage.view.zoom;
     for (let i = doc.elements.length - 1; i >= 0; i--) {
       const el = doc.elements[i];
-      if (!el.visible || el.locked) continue;
+      if (!onStage(el,doc.time) || el.locked) continue;
       const r = this.stage.renderer.resolve(el, doc.time);
       if (hitTest(r, p.sceneX, p.sceneY, tol)) return el;
     }
@@ -146,7 +154,7 @@ export class ToolController {
   /* ------------------------------------------------------------ pointer */
 
   pointerDown(p, stage) {
-    if (p.ctrl) return; // ctrl-drag is reserved by the browser
+    if (p.ctrl && this.tool!=="select") return;
     switch (this.tool) {
       case "select": return this._selectDown(p, stage);
       case "hand": return;
@@ -172,6 +180,7 @@ export class ToolController {
     }
     const g = this.gesture;
     switch (g.kind) {
+      case "editor": return this.editor.move(g,p);
       case "move": return this._move(g, p);
       case "resize": return this._resize(g, p);
       case "rotate": return this._rotate(g, p);
@@ -186,16 +195,17 @@ export class ToolController {
     const g = this.gesture;
     this.gesture = null;
     this.stage.marquee = null;
+    this.stage.guides=null;
     if (!g) {
       this.updateCursor(p);
       return;
     }
     switch (g.kind) {
+      case "editor":
       case "move":
       case "resize":
       case "rotate":
         this.scene.commit(g.label);
-        this.app.markDirty();
         break;
       case "marquee":
         this._marqueeCommit(g, p);
@@ -216,18 +226,21 @@ export class ToolController {
 
   cancelGesture() {
     if (this.gesture) {
+      if(this.gesture.kind==="editor") Object.assign(this.editor,this.gesture.prev);
       this.scene.cancel();
       this.gesture = null;
     }
     this.draft = null;
     this.penPoints = null;
     this.stage.marquee = null;
+    this.stage.guides=null;
     this.app.requestRender();
   }
 
   /* ------------------------------------------------------------ select */
 
   _selectDown(p, stage) {
+    if(this.editor.down(p)) return;
     const doc = this.scene.doc;
     const handle = this.hoverHandle(p);
     const selected = this.scene.selectedElements();
@@ -244,7 +257,7 @@ export class ToolController {
           y: r.y,
           start: { x: p.sceneX, y: p.sceneY },
           startAngle: Math.atan2(p.sceneY - r.y, p.sceneX - r.x) * (180 / Math.PI),
-          origRotation: el.rotation || 0,
+          origRotation: r.rotation || 0,
         };
       } else {
         // Built by the shared factory so the tool and the unit tests can never
@@ -268,14 +281,12 @@ export class ToolController {
       return;
     }
 
-    if (p.shift) {
-      this.scene.select(hitEl.id, { toggle: true });
-    } else if (!doc.selection.includes(hitEl.id)) {
-      this.scene.select(hitEl.id);
+    if (p.shift || p.ctrl || !doc.selection.includes(hitEl.id)) {
+      selectLayer(this.scene,hitEl,{add:p.shift,inner:p.ctrl});
     }
     this.app.onSelectionChanged();
 
-    const movable = this.scene.selectedElements().filter((e) => !e.locked);
+    const movable = this.scene.selectedElements().filter((e) => !e.locked && onStage(e,this.scene.time));
     if (!movable.length) return;
 
     this.gesture = {
@@ -283,6 +294,7 @@ export class ToolController {
       label: "move",
       start: { x: p.sceneX, y: p.sceneY },
       moved: false,
+      guides:doc.guides?guideTargets(this.scene,movable):null,
       items: movable.map((el) => {
         const r = this.stage.renderer.resolve(el, doc.time);
         return {
@@ -302,18 +314,26 @@ export class ToolController {
     const doc = this.scene.doc;
     let dx = p.sceneX - g.start.x;
     let dy = p.sceneY - g.start.y;
-    if (p.shift) {
-      if (Math.abs(dx) > Math.abs(dy)) dy = 0;
-      else dx = 0;
-    }
+    const horizontal=p.shift&&Math.abs(dx)>Math.abs(dy);
+    const vertical=p.shift&&!horizontal;
     if (!g.moved && Math.hypot(dx, dy) < 0.4) return;
     g.moved = true;
-
+    const guides={};
+    const delta=(axis,v)=>{
+      if(p.alt || v===0) return v;
+      const attract=g.guides && snapGuide(g.guides[axis],v,5/this.stage.view.zoom);
+      if (attract) {
+        guides[axis]=attract.line;
+        return attract.delta;
+      }
+      return this.snap(g.items[0][axis]+v)-g.items[0][axis];
+    };
+    dx=vertical?0:delta("x",dx);
+    dy=horizontal?0:delta("y",dy);
+    this.stage.guides=guides;
     this.scene.live(() => {
       for (const item of g.items) {
-        const nx = this.snap(item.x + dx);
-        const ny = this.snap(item.y + dy);
-        applyTranslation(item.el, nx, ny, doc.time, item);
+        applyTranslation(item.el,item.x+dx,item.y+dy,doc.time,item);
         item.el._rev = (item.el._rev | 0) + 1;
       }
     });
@@ -324,35 +344,26 @@ export class ToolController {
     const el = g.el;
 
     const next = computeResize(g, { x: p.sceneX, y: p.sceneY }, {
-      snap: (v) => this.snap(v),
+      snap: (v) => p.alt?v:this.snap(v),
       proportional: p.shift,
       minSize: 1,
     });
 
-    if (el.type === "path" && el.points.length) {
-      // Paths keep their shape because the stored points are scaled with them.
-      const nw = Math.max(1, next.w);
-      const nh = Math.max(1, next.h);
-      const sx = nw / Math.max(1e-6, el.w);
-      const sy = nh / Math.max(1e-6, el.h);
-      this.scene.live(() => {
-        for (const pt of el.points) {
-          pt[0] *= sx;
-          pt[1] *= sy;
-        }
-        el.w = nw;
-        el.h = nh;
-        el._rev = (el._rev | 0) + 1;
-      });
-    } else {
-      this.scene.live(() => {
-        el.w = next.w;
-        el.h = next.h;
-        el._rev = (el._rev | 0) + 1;
-      });
-    }
-
     this.scene.live(() => {
+      if (!g.transformOnly) {
+        if (g.contours) el.contours=g.contours;
+        if (g.figure) el.figure={...g.figure};
+        if (g.points) el.points=g.points.map(p=>p.slice());
+        el.w=g.rawWidth;el.h=g.rawHeight;
+        applySize(el,g.rawWidth*next.kx,g.rawHeight*next.ky);
+      }
+      if (Number.isFinite(next.skew)) el.skew=next.skew;
+      for(const prop of ["scaleX","scaleY"]) {
+        if (Number.isFinite(next[prop]) && (g.transformOnly || next[prop]!==g.origin[prop] || el[prop]!==g.origin[prop] || g.flipChanged)) {
+          setProperty(el,prop,next[prop],this.scene.doc.time);
+          if(next[prop]!==g.origin[prop]) g.flipChanged=true;
+        }
+      }
       setPosition(el, next.x, next.y, this.scene.doc.time);
       el._rev = (el._rev | 0) + 1;
     });
@@ -393,19 +404,42 @@ export class ToolController {
     const doc = this.scene.doc;
     const ids = [];
     for (const el of doc.elements) {
-      if (!el.visible || el.locked) continue;
+      if (!onStage(el,doc.time) || el.locked) continue;
       const r = this.stage.renderer.resolve(el, doc.time);
       const b = sceneBounds(r);
       const overlaps =
         b.x < box.x + box.w && b.x + b.w > box.x && b.y < box.y + box.h && b.y + b.h > box.y;
       if (overlaps) ids.push(el.id);
     }
-    const next = g.additive ? Array.from(new Set([...g.base, ...ids])) : ids;
+    const groups=new Set(ids.map(id=>this.scene.element(id)?.group).filter(Boolean));
+    const full=new Set(ids);
+    for(const el of doc.elements) if(groups.has(el.group)&&onStage(el,doc.time)&&!el.locked) full.add(el.id);
+    const next = g.additive ? Array.from(new Set([...g.base, ...full])) : [...full];
     this.scene.select(next);
     this.app.onSelectionChanged();
   }
 
   /* ------------------------------------------------------------ shapes */
+
+  /** Keyboard equivalent of placing a primitive, with editable defaults. */
+  placeAtCenter() {
+    if (this.gesture || this.app.playing) return;
+    const {width,height}=this.scene.canvas;
+    if (this.tool==="text") {
+      this._placeText({sceneX:width/2,sceneY:height/2,center:true});
+      return;
+    }
+    if (!SHAPE_TOOLS.has(this.tool)) return;
+    const el=this.app.newElement(this.tool==="rounded"?"rect":this.tool);
+    const size=Math.min(1,width*.55/el.w,height*.55/Math.max(el.h,1));
+    el.x=width/2;el.y=height/2;
+    el.w=Math.max(1,el.w*size);
+    el.h=el.h?Math.max(1,el.h*size):0;
+    if (this.tool==="rounded") el.rx=Math.min(28,el.w/4,el.h/4);
+    this.scene.add(el,{label:"draw"});
+    this.app.onSelectionChanged();
+    this.app.setTool("select");
+  }
 
   _shapeStart(p) {
     const type = this.tool === "rounded" ? "rect" : this.tool;
@@ -466,11 +500,11 @@ export class ToolController {
       // Alt draws from the centre.
       el.x = this.snap(g.origin.x);
       el.y = this.snap(g.origin.y);
-      el.w = this.snap(w * 2);
-      el.h = this.snap(h * 2);
+      el.w = Math.max(1,this.snap(w * 2));
+      el.h = Math.max(1,this.snap(h * 2));
     } else {
-      el.w = this.snap(w);
-      el.h = this.snap(h);
+      el.w = Math.max(1,this.snap(w));
+      el.h = Math.max(1,this.snap(h));
       el.x = this.snap(g.origin.x + dx / 2);
       el.y = this.snap(g.origin.y + dy / 2);
     }
@@ -492,7 +526,7 @@ export class ToolController {
     this.scene.add(el, { label: "draw" });
     this.app.onSelectionChanged();
     this.app.markDirty();
-    this.setTool("select");
+    this.app.setTool("select");
   }
 
   /* ------------------------------------------------------------ freehand */
@@ -617,7 +651,7 @@ export class ToolController {
     this.scene.add(el, { label: "draw" });
     this.app.onSelectionChanged();
     this.app.markDirty();
-    this.setTool("select");
+    this.app.setTool("select");
     return true;
   }
 
@@ -626,15 +660,15 @@ export class ToolController {
   _placeText(p) {
     const el = this.app.newElement("text");
     el.text = "Text";
-    el.x = this.snap(p.sceneX);
-    el.y = this.snap(p.sceneY);
+    el.x = p.center ? p.sceneX : this.snap(p.sceneX);
+    el.y = p.center ? p.sceneY : this.snap(p.sceneY);
     const m = measureText(el.text, el.fontSize, el.fontWeight, FONT_STACK);
     el.w = m.width;
     el.h = m.height;
     this.scene.add(el, { label: "draw" });
     this.app.onSelectionChanged();
     this.app.markDirty();
-    this.setTool("select");
+    this.app.setTool("select");
     this.app.focusText();
   }
 
@@ -670,6 +704,7 @@ export class ToolController {
     if (this.tool === "select") {
       const p = this.stage._pointerEvent(evt);
       const el = this.hit(p);
+      if (el?.group) this.scene.select(el.id);
       if (el && el.type === "text") {
         this.scene.select(el.id);
         this.app.focusText();
@@ -778,20 +813,12 @@ function applyTranslation(el, nx, ny, t, item) {
 }
 
 function setPosition(el, nx, ny, t) {
-  const eps = 1e-3;
-  const kx = el.keys.x && el.keys.x.find((k) => Math.abs(k.t - t) < eps);
-  const ky = el.keys.y && el.keys.y.find((k) => Math.abs(k.t - t) < eps);
-  if (kx) kx.v = nx;
-  else el.x = nx;
-  if (ky) ky.v = ny;
-  else el.y = ny;
+  setProperty(el, "x", nx, t);
+  setProperty(el, "y", ny, t);
 }
 
 function setProperty(el, prop, value, t) {
-  const eps = 1e-3;
-  const track = el.keys[prop];
-  const k = track && track.find((key) => Math.abs(key.t - t) < eps);
-  if (k) k.v = value;
+  if (el.keys[prop]?.length) putKey(el.keys[prop], t, value);
   else el[prop] = value;
 }
 

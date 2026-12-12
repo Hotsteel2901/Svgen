@@ -462,3 +462,88 @@
   color: var(--text-faint);
   font-size: var(--fs-xs);
 }
+
+/* One scroll owner for rows, ruler and playhead. The fixed label column
+   mirrors scrollTop exactly, including the bottom inset. */
+.tl-scroll { overflow:auto; overscroll-behavior:contain; }
+.tl-rows, .tl-ruler { margin-inline:12px; }
+.tl-rows {min-height:calc(100% - var(--h-ruler))}
+.tl-ruler, .tl-key, .time-grip, .curve-pad {touch-action:none}
+.tl-row,.tl-label {flex:none}
+.tl-playhead {bottom:auto;left:0;height:100%}
+.tl-key::before {content:"";position:absolute;inset:-5px;}
+.tl-key.key-ghost {pointer-events:none;color:var(--brand);background:var(--brand);outline:1px solid var(--bg);z-index:4}
+.tl-key.key-ghost.clash {background:#fb6976;color:#fb6976;box-shadow:0 0 0 3px #fb697640}
+.tl-labels-scroll {overflow:hidden}
+.tl-marquee {pointer-events:none;z-index:7;background:var(--brand-soft)}
+.tl-hint {font:11px var(--font-num);color:var(--brand);white-space:nowrap}
+.time-bar {overflow-x:auto;scrollbar-width:none;}
+.time-bar .tools .field {min-width:82px;}
+.time-bar .tools .tl-zoom {font-family:var(--font-num);min-width:44px;}
+.time-bar .tools .is-active {color:var(--brand);background:var(--brand-soft)}
+.ease-editor {display:grid;gap:14px}
+.curve-pad {position:relative;width:100%;background:var(--surface-2);border-radius:8px;overflow:hidden}
+.curve-pad canvas {display:block;width:100%;height:auto}
+.curve-handle {position:absolute;transform:translate(-50%,-50%);width:21px;height:21px;border-radius:50%;background:var(--brand);color:var(--brand-ink);font:bold 11px var(--font-num);cursor:grab;}
+.curve-handle:nth-child(3) {background:var(--c-x);color:#101114}
+.ease-fields {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.ease-fields .field {display:flex;margin-top:5px}
+.ease-presets {display:flex;gap:5px;flex-wrap:wrap}
+.ease-preview {height:2px;position:relative;background:var(--line-strong);margin:3px 8px;}
+.ease-preview i {position:absolute;top:-5px;margin-left:-6px;width:12px;height:12px;border-radius:50%;background:var(--brand)}
+
+.tl-ruler {max-width:none}
+.time {height:clamp(100px,var(--h-timeline),66dvh);min-width:0}
+.tl-labels-scroll {min-height:0}
+.time-bar .timecode,.time-bar .transport {flex:none}
+
+/* Transport and timecode are always present. Additional tools wrap on a
+   second line at narrow container widths rather than disappearing off-edge. */
+.time {container:tracks / inline-size}
+.tl-labels-head {justify-content:space-between;padding-right:5px}
+.time-zoom {display:flex;align-items:center;flex:none}
+.time-zoom .btn {padding:0 4px;min-width:20px;height:21px;font-size:11px}
+.time-zoom .tl-zoom {font-family:var(--font-num);min-width:36px}
+.time-bar .tl-detail {display:none}
+.time-bar .tl-hint:not(:empty) {
+  position:absolute;z-index:8;right:8px;bottom:8px;pointer-events:none;
+  background:var(--surface-raised);border:1px solid var(--line);color:var(--active-ink);
+  padding:5px 8px;border-radius:6px
+}
+.time-bar .tools button[aria-pressed=true] {background:var(--brand-soft);color:var(--active-ink)}
+@container tracks (max-width:1000px) {
+  .time-bar .tools [data-action=add-key] span:last-child {display:none}
+  .time-bar .tools [data-action=add-key] {padding-inline:5px}
+  .time-bar .tools [data-action=add-key] svg {width:14px}
+}
+@container tracks (max-width:920px) {
+  .time-bar .tl-detail {display:flex;flex:none;align-items:center;gap:5px;font-size:12px}
+  .time-bar .tl-detail[aria-expanded=true] {background:var(--brand-soft);color:var(--active-ink)}
+  .time-bar .tools {display:none}
+  .time.show-tools .time-bar {height:auto;min-height:36px;flex-wrap:wrap;padding-block:4px;gap:4px}
+  .time.show-tools .time-bar .tools {display:flex;flex:1 0 100%;flex-wrap:wrap;gap:4px;padding-block:3px}
+  .time.show-tools .time-bar .tools>.field {flex:1;min-width:76px}
+}
+@container tracks (max-width:566px) {
+  .time-bar .timecode .dur,.time-bar .slash {display:none}
+  .time-bar .transport .jump {display:none}
+  .time-bar .transport :is(.btn,button) {min-width:36px}
+  .time-bar .timecode {gap:1px}
+  .time-bar .tl-detail {padding-inline:5px}
+  .time-bar .tools :is(.btn.icon,[data-action=add-key]) {min-width:30px;height:30px}
+  .time-bar .timecode .field {height:30px}
+  .tl-labels-head {padding-left:5px;gap:1px}
+  .tl-labels-head > span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .time-zoom .btn {min-width:20px;padding-inline:3px}
+  .time-zoom .tl-zoom {min-width:30px}
+}
+@container tracks (max-width:365px) {
+  .tl-labels-head > span,.time-bar .tl-detail span:nth-child(2) {display:none}
+  .tl-labels-head {justify-content:center}
+}
+@container tracks (max-width:285px) {
+  .time-bar {gap:1px;padding-inline:2px}
+  .time-bar .tl-detail span:last-child {display:none}
+  .time-bar .transport :is(.btn,button){min-width:25px}
+  .time-bar .timecode input {width:44px}
+}

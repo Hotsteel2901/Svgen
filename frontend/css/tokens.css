@@ -61,8 +61,9 @@
   /* ---- text -------------------------------------------------------- */
   --text: #edeff3;
   --text-dim: #a3abba;
-  --text-mute: #6d7686;
-  --text-faint: #4b5361;
+  --text-mute: #949daa;
+  --active-ink: var(--brand);
+  --text-faint: #858e9c;
 
   /* ---- interaction ------------------------------------------------- */
   --hover: rgba(255, 255, 255, 0.055);
@@ -77,7 +78,7 @@
   --font-num: "SF Mono", "Cascadia Mono", "Segoe UI Mono", ui-monospace, monospace;
 
   --fs-micro: 10px;
-  --fs-xs: 11px;
+  --fs-xs: 11.5px;
   --fs-sm: 12px;
   --fs-md: 13px;
   --fs-lg: 15px;
@@ -118,7 +119,7 @@
   /* ---- layout metrics ---------------------------------------------- */
   --h-topbar: 46px;
   --w-rail: 52px;
-  --w-dock: 292px;
+  --w-dock: 312px;
   --h-status: 24px;
   --h-timeline: 224px;
   --h-ruler: 22px;
@@ -128,7 +129,8 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  --brand: #9ed321;
+  --brand: #cbff4d;
+  --focus: #527908;
   --brand-ink: #10210a;
   --brand-soft: rgba(158, 211, 33, 0.18);
   --brand-line: rgba(122, 168, 20, 0.45);
@@ -160,8 +162,9 @@
 
   --text: #14161a;
   --text-dim: #4d5563;
-  --text-mute: #737c8b;
-  --text-faint: #98a1af;
+  --text-mute: #5e6674;
+  --active-ink: #436606;
+  --text-faint: #667182;
 
   --hover: rgba(16, 18, 22, 0.05);
   --active: rgba(16, 18, 22, 0.09);

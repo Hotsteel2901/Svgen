@@ -9,6 +9,7 @@
  * it.
  */
 
+import { drag } from "./drag.js";
 import { h, closeMenu } from "./shell.js";
 import { icon } from "./icons.js";
 import { t } from "../i18n/index.js";
@@ -81,16 +82,15 @@ export function closeColorPopover() {
  *   onInput  — (colour|null) => void, called continuously
  *   onCommit — (colour|null) => void, called when the popover closes
  */
-export function openColorPopover({ anchor, value, allowNone = true, title = "", label = "", onInput, onCommit }) {
+export function openColorPopover({ anchor, value, allowNone = true, title = "", label = "", onInput, onCommit, onCancel }) {
   closeMenu();
   closeColorPopover();
 
   const start = parseColor(value) || [203, 255, 77, 1];
   const [r0, g0, b0] = start;
   let [hue, sat, val] = rgbToHsv(r0, g0, b0);
-  if (val === 0) val = 1;
   let alpha = start[3] === undefined ? 1 : start[3];
-  let current = value;
+  let current = value, changed = false, closed = false;
 
   /* ------------------------------------------------------------- pieces */
 
@@ -117,8 +117,16 @@ export function openColorPopover({ anchor, value, allowNone = true, title = "", 
     spellcheck: "false",
     class: "cp-hex",
     maxlength: "9",
+    "aria-label":"Hex / RGBA",
   });
-  hexInput.addEventListener("keydown", (evt) => evt.stopPropagation());
+  hexInput.addEventListener("keydown", (evt) => {
+    if (!evt.isComposing && evt.key==="Enter") {
+      evt.preventDefault();
+      hexInput.blur();
+      commit(current);
+    }
+    evt.stopPropagation();
+  });
   hexInput.addEventListener("change", () => {
     const parsed = parseColor(hexInput.value);
     if (!parsed) {
@@ -144,12 +152,13 @@ export function openColorPopover({ anchor, value, allowNone = true, title = "", 
 
   const recentGrid = h("div", { class: "cp-grid" });
 
-  const panel = h("div", { class: "cp-panel" });
+  const panel = h("div", { class: "cp-panel", role:"dialog", tabindex:-1, "aria-label":title || t("color.title") });
   panel.append(
     h("div", { class: "cp-head" }, [
       h("span", { class: "cp-title", text: title || t("color.title") }),
       (() => {
         const btn = h("button", { class: "btn icon sm", type: "button", html: icon("x", 12) });
+        btn.setAttribute("aria-label", t("dlg.cancel"));
         btn.addEventListener("click", close);
         return btn;
       })(),
@@ -172,6 +181,7 @@ export function openColorPopover({ anchor, value, allowNone = true, title = "", 
   if (allowNone) {
     const none = h("button", { class: "btn outline", type: "button", text: t("doc.fillNone") });
     none.addEventListener("click", () => {
+      changed = true;
       current = null;
       commit(null);
     });
@@ -188,7 +198,7 @@ export function openColorPopover({ anchor, value, allowNone = true, title = "", 
   /* ------------------------------------------------------------ geometry */
 
   const rect = anchor.getBoundingClientRect();
-  const pr = panel.getBoundingClientRect();
+  const pr = {width:panel.offsetWidth,height:panel.offsetHeight};
   let left = rect.right + 10;
   if (left + pr.width > window.innerWidth - 8) left = Math.max(8, rect.left - pr.width - 10);
   let top = rect.top;
@@ -213,7 +223,7 @@ export function openColorPopover({ anchor, value, allowNone = true, title = "", 
     hueCursor.style.left = `${(hue / 360) * 100}%`;
     alphaCursor.style.left = `${alpha * 100}%`;
     alphaStrip.style.setProperty("--cp-hue", `hsl(${Math.round(hue)} 100% 50%)`);
-    const hex = toHex([r, g, b, 1], false);
+    const hex = toHex([r, g, b, alpha], alpha < 1);
     if (document.activeElement !== hexInput) hexInput.value = hex;
     const rgba = `rgba(${r},${g},${b},${Math.round(alpha * 100) / 100})`;
     preview.querySelector("i").style.background = rgba;
@@ -221,9 +231,10 @@ export function openColorPopover({ anchor, value, allowNone = true, title = "", 
   }
 
   function emit(live) {
+    changed = true;
     current = alpha >= 1 ? toHex(hsvToRgb(hue, sat, val), false) : currentHex();
     syncControls();
-    if (onInput) onInput(alpha >= 1 ? current : `rgba(${hsvToRgb(hue, sat, val).join(",")},${alpha})`);
+    onInput?.(current);
     if (live) renderRecents();
   }
 
@@ -251,31 +262,24 @@ export function openColorPopover({ anchor, value, allowNone = true, title = "", 
   }
 
   function commit(color) {
-    remember(color);
-    if (onInput) onInput(color);
-    if (onCommit) onCommit(color);
-    close();
+    if (closed) return;
+    if (changed) {
+      remember(color);
+      onInput?.(color);
+      onCommit?.(color);
+    }
+    close(false);
   }
 
-  /* ------------------------------------------------------------- pointer */
-
   function dragStrip(el, onMove) {
-    el.addEventListener("pointerdown", (evt) => {
+    el.addEventListener("pointerdown", evt => {
+      if (evt.button !== 0) return;
       evt.preventDefault();
-      el.setPointerCapture?.(evt.pointerId);
-      const apply = (e) => {
-        const r = el.getBoundingClientRect();
-        onMove((e.clientX - r.left) / Math.max(1, r.width), (e.clientY - r.top) / Math.max(1, r.height));
-      };
+      const r = el.getBoundingClientRect();
+      const apply = e => onMove((e.clientX-r.left)/Math.max(1,r.width),
+                               (e.clientY-r.top)/Math.max(1,r.height));
+      drag(evt,{move:apply,cancel:()=>close(true)});
       apply(evt);
-      const move = (e) => apply(e);
-      const up = (e) => {
-        el.releasePointerCapture?.(e.pointerId);
-        el.removeEventListener("pointermove", move);
-        el.removeEventListener("pointerup", up);
-      };
-      el.addEventListener("pointermove", move);
-      el.addEventListener("pointerup", up);
     });
   }
 
@@ -301,22 +305,35 @@ export function openColorPopover({ anchor, value, allowNone = true, title = "", 
     commit(current);
   };
   const onKey = (evt) => {
-    evt.stopPropagation();
-    if (evt.key === "Escape") {
+    if (evt.key === "Escape" && !evt.isComposing) {
+      evt.stopPropagation();
       evt.preventDefault();
-      close();
+      close(true);
+    }
+    if (evt.key === "Tab") {
+      const list=Array.from(panel.querySelectorAll("button,input"));
+      const i=list.indexOf(document.activeElement);
+      if ((evt.shiftKey && i<=0) || (!evt.shiftKey && i===list.length-1)) {
+        evt.preventDefault();
+        list[evt.shiftKey ? list.length-1 : 0].focus({preventScroll:true});
+      }
     }
   };
-  setTimeout(() => {
-    document.addEventListener("pointerdown", onOutside, true);
-    panel.addEventListener("keydown", onKey, true);
-  }, 0);
+  document.addEventListener("pointerdown", onOutside, true);
+  panel.addEventListener("keydown", onKey, true);
+  window.addEventListener("blur", close);
+  panel.focus({preventScroll:true});
 
-  function close() {
+  function close(revert = true) {
+    if (closed) return;
+    closed = true;
     document.removeEventListener("pointerdown", onOutside, true);
     panel.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("blur",close);
     panel.remove();
     if (openPopover === handle) openPopover = null;
+    if (revert && changed) onCancel?.(value);
+    if (revert && anchor.isConnected) anchor.focus({preventScroll:true});
   }
 
   syncControls();

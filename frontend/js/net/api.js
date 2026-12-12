@@ -1,10 +1,12 @@
 /**
  * Backend client.
  *
- * Still renders go through the synchronous endpoints (they finish in well under
- * a second); anything animated goes through the job queue so the UI can show
- * real progress and offer a cancel button.
+ * Studio queues both still and animated renders so interruption, replay and
+ * download recovery have identical semantics. Sync calls remain available to
+ * integrations and CLI-like browser consumers.
  */
+
+import { bi } from "../i18n/index.js";
 
 const DEFAULT_TIMEOUT = 30000;
 
@@ -43,7 +45,7 @@ async function request(method, path, { body, timeout = DEFAULT_TIMEOUT, signal }
   } catch (err) {
     if (timer) clearTimeout(timer);
     if (signal && signal.aborted) throw new ApiError("cancelled", { status: 0 });
-    throw new ApiError("Cannot reach the backend.", { offline: true });
+    throw new ApiError(bi("连接不到本地服务。请检查服务是否已启动。","Cannot reach the backend."), { offline: true });
   }
   if (timer) clearTimeout(timer);
 
@@ -66,7 +68,7 @@ async function requestJson(method, path, opts) {
   try {
     return await res.json();
   } catch {
-    throw new ApiError("Backend returned a malformed response", { status: res.status });
+    throw new ApiError(bi("本地服务返回的数据无效。","Backend returned a malformed response"), { status: res.status });
   }
 }
 
@@ -103,8 +105,9 @@ export const api = {
     return requestJson("POST", "/api/jobs", { body: payload, timeout: 30000, signal });
   },
 
-  job(id) {
-    return requestJson("GET", `/api/jobs/${encodeURIComponent(id)}`, { timeout: 10000 });
+  job(id, summary = false) {
+    const path = `/api/jobs/${encodeURIComponent(id)}`;
+    return requestJson("GET", path + (summary ? "?summary=1" : ""), { timeout: 10000 });
   },
 
   jobs() {
@@ -146,6 +149,8 @@ export const api = {
       let settled = false;
       let source = null;
       let pollTimer = 0;
+      let watchdog = 0;
+      let polling = false;
       let lastState = null;
 
       const finish = (fn, value) => {
@@ -153,6 +158,7 @@ export const api = {
         settled = true;
         if (source) source.close();
         clearTimeout(pollTimer);
+        clearTimeout(watchdog);
         if (signal) signal.removeEventListener("abort", onAbort);
         fn(value);
       };
@@ -176,13 +182,15 @@ export const api = {
       }
 
       const poll = async () => {
-        if (settled) return;
+        if (settled || polling) return;
+        polling = true;
         try {
-          const data = await api.job(id);
+          const data = await api.job(id, true);
           apply(data.job);
         } catch (err) {
           if (err.status === 404) return finish(reject, err);
         }
+        polling = false;
         if (!settled) pollTimer = setTimeout(poll, 600);
       };
 
@@ -203,7 +211,7 @@ export const api = {
             if (!pollTimer) poll();
           };
           // Belt and braces: if SSE never delivers anything, start polling.
-          setTimeout(() => {
+          watchdog = setTimeout(() => {
             if (!settled && lastState === null && !pollTimer) poll();
           }, 2500);
           return;
@@ -292,6 +300,7 @@ export class Connection {
     }
     this._failures = ok ? 0 : this._failures + 1;
 
+    const first=this.online===null;
     let changed = false;
     if (ok !== this.online) {
       this.online = ok;
@@ -304,7 +313,7 @@ export class Connection {
     if (changed) {
       for (const fn of Array.from(this._listeners)) {
         try {
-          fn(ok, { first: false, info: this.info });
+          fn(ok, { first, info: this.info });
         } catch (err) {
           console.error(err);
         }

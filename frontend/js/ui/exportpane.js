@@ -1,492 +1,449 @@
-/**
- * Export pane.
- *
- * Stills go through the synchronous endpoint; anything animated is submitted as
- * a job and followed with live progress, so the UI stays responsive and the
- * render can be cancelled.
- */
-
-import { h, attachTooltip, toast, menu } from "./shell.js";
+/** Render controls are deliberately separate from the author's document.
+ * A preset is an output request, never a destructive canvas resize. */
+import { h, toast } from "./shell.js";
 import { icon } from "./icons.js";
-import { t } from "../i18n/index.js";
-import { numberField, selectField, colorField, row, section, iconButton } from "./controls.js";
-import { sceneToSVG } from "../core/svg-export.js";
-import { api, ApiError } from "../net/api.js";
-import { downloadBlob, safeName, num } from "../core/util.js";
+import { t, bi } from "../i18n/index.js";
+import { section, iconButton } from "./controls.js";
+import { defaults, formats, outputPlan, setAxis, exportRequest } from "../core/output.js";
+import { downloadBlob, safeName, num, clamp } from "../core/util.js";
 
-const STILL = ["svg", "png", "jpg", "webp", "bmp"];
-const VIDEO = ["gif", "mp4", "webm"];
+const line = (...items) => h("div", { class: "vector-line" }, items);
+const button = (text, action, onclick, cls = "btn outline") =>
+  h("button", { class: cls, type: "button", text, dataset: { action }, onclick });
+const pair = (name, input) => h("label", { class: "pair" }, [h("span", { text: name }), input]);
+const hide = (node, flag) => node.classList.toggle("hidden", flag);
 
 export class ExportPane {
   constructor(app, root) {
     this.app = app;
-    this.root = root;
-    this.el = h("div", { class: "pane" });
-    root.appendChild(this.el);
-    this.format = "png";
-    this.engine = "auto";
-    this.job = null;
-    this.abort = null;
-    app.on("change", () => this.syncSizes());
+    this.queue = app.exports;
+    this.el = h("div", { class: "pane export-pane" });
+    root.append(this.el);
+    this.previewFrame = 0;
+    this.syncOptions();
     this.build();
-    this.loadCapabilities();
+    this.refresh();
+    app.on("connection", () => this.refresh());
+    app.on("change", () => this.refresh());
+    app.on("time", () => this.preview());
+    app.on("jobs", () => this.syncJobs());
   }
-
-  get scene() {
-    return this.app.scene;
+  destroy() {
+    cancelAnimationFrame(this.previewFrame);
   }
-
   get doc() {
-    return this.scene.doc;
+    return this.app.doc;
+  }
+  get caps() {
+    return this.app.conn?.info?.capabilities;
+  }
+  get opt() {
+    return this.app.output.options;
+  }
+  get plan() {
+    return outputPlan(this.doc, this.opt, this.caps, this.app.conn.online);
   }
 
-  /* ------------------------------------------------------------ build */
-
-  build() {
-    this.el.innerHTML = "";
-
-    /* canvas */
-    const canvasSec = section(t("exp.canvas"));
-    this.widthField = numberField({
-      value: this.doc.canvas.width,
-      min: 1,
-      max: 8192,
-      step: 1,
-      precision: 0,
-      onCommit: (v) => this._setCanvas({ width: Math.round(v) }),
-    });
-    this.heightField = numberField({
-      value: this.doc.canvas.height,
-      min: 1,
-      max: 8192,
-      step: 1,
-      precision: 0,
-      onCommit: (v) => this._setCanvas({ height: Math.round(v) }),
-    });
-    canvasSec.body.appendChild(
-      h("div", { class: "grid2" }, [
-        h("label", { class: "pair" }, [h("span", { text: t("exp.width") }), this.widthField.el]),
-        h("label", { class: "pair" }, [h("span", { text: t("exp.height") }), this.heightField.el]),
-      ])
+  syncOptions() {
+    const c = this.doc.canvas;
+    const id = [this.app.drafts.id, c.width, c.height, c.fps, c.duration].join(":");
+    if (this.app.output?.id !== id) this.app.output = { id, options: defaults(c) };
+    if (!this.doc.range && this.opt.range === "area") this.opt.range = "all";
+  }
+  select(key, title, choices, apply) {
+    const el = h(
+      "select",
+      { "aria-label": title, dataset: { output: key } },
+      choices.map(([value, text]) => h("option", { value, text })),
     );
-
-    this.bgField = colorField({
-      value: this.doc.canvas.background,
-      label: t("exp.background"),
-      onCommit: (v) => this._setCanvas({ background: v }),
-    });
-    canvasSec.body.appendChild(row(t("exp.background"), [this.bgField.el]));
-
-    this.presetSelect = selectField({
-      value: "",
-      options: [
-        { value: "", label: "—" },
-        { value: "1920x1080", label: "1920 × 1080" },
-        { value: "1280x720", label: "1280 × 720" },
-        { value: "1080x1080", label: "1080 × 1080" },
-        { value: "1080x1350", label: "1080 × 1350" },
-        { value: "800x600", label: "800 × 600" },
-        { value: "512x512", label: "512 × 512" },
-      ],
-      onChange: (v) => {
-        if (!v) return;
-        const [w, hh] = v.split("x").map(Number);
-        this._setCanvas({ width: w, height: hh });
-      },
-    });
-    canvasSec.body.appendChild(row(t("opt.preset"), [this.presetSelect.el]));
-    this.el.appendChild(canvasSec.el);
-
-    /* output */
-    const outSec = section(t("exp.output"));
-    this.formatGrid = h("div", { class: "fmt-grid" });
-    this.formatButtons = new Map();
-    for (const fmt of [...STILL, ...VIDEO]) {
-      const btn = h("button", { class: "fmt", type: "button", text: fmt.toUpperCase(), "aria-pressed": String(fmt === this.format) });
-      btn.dataset.format = fmt;
-      btn.addEventListener("click", () => this.setFormat(fmt));
-      this.formatGrid.appendChild(btn);
-      this.formatButtons.set(fmt, btn);
-    }
-    outSec.body.appendChild(this.formatGrid);
-    outSec.body.appendChild(h("div", { style: "height:8px" }));
-
-    this.durationField = numberField({
-      value: this.doc.canvas.duration,
-      min: 0.05,
-      max: 600,
-      step: 0.1,
-      onCommit: (v) => this._setCanvas({ duration: v }),
-    });
-    this.fpsField = numberField({
-      value: this.doc.canvas.fps,
-      min: 1,
-      max: 120,
-      step: 1,
-      precision: 0,
-      onCommit: (v) => this._setCanvas({ fps: Math.round(v) }),
-    });
-    this.videoOpts = h("div", {}, [
-      h("div", { class: "grid2" }, [
-        h("label", { class: "pair" }, [h("span", { text: t("exp.duration") }), this.durationField.el]),
-        h("label", { class: "pair" }, [h("span", { text: t("exp.fps") }), this.fpsField.el]),
-      ]),
-    ]);
-    outSec.body.appendChild(this.videoOpts);
-
-    this.qualityField = numberField({
-      value: 92,
-      min: 1,
-      max: 100,
-      step: 1,
-      precision: 0,
-      onCommit: () => {},
-    });
-    this.qualityRow = row(t("exp.quality"), [this.qualityField.el]);
-    outSec.body.appendChild(this.qualityRow);
-    this.el.appendChild(outSec.el);
-
-    /* engine */
-    const engineSec = section(t("exp.engine"));
-    this.engineSelect = selectField({
-      value: this.engine,
-      options: [
-        { value: "auto", label: t("exp.engine.auto") },
-        { value: "chrome", label: t("exp.engine.chrome") },
-        { value: "firefox", label: t("exp.engine.firefox") },
-        { value: "rust", label: t("exp.engine.rust") },
-        { value: "raster", label: t("exp.engine.raster") },
-      ],
-      onChange: (v) => {
-        this.engine = v;
-      },
-    });
-    engineSec.body.appendChild(this.engineSelect.el);
-    this.capsBox = h("div", { class: "caps" }, [h("div", { class: "cap", text: t("exp.ready") })]);
-    engineSec.body.appendChild(h("div", { style: "height:8px" }));
-    engineSec.body.appendChild(this.capsBox);
-    this.el.appendChild(engineSec.el);
-
-    /* actions */
-    const actions = section(t("exp.title"));
-    this.goBtn = h("button", { class: "btn brand tall block", type: "button" }, [
-      h("span", { html: icon("download", 15) }),
-      h("span", { text: t("exp.go") }),
-    ]);
-    this.goBtn.addEventListener("click", () => this.run());
-    actions.body.appendChild(this.goBtn);
-
-    const svgRow = h("div", { class: "row", style: "margin-top:8px;display:flex;gap:6px" }, [
-      this._smallButton("file", t("exp.downloadSvg"), () => this.downloadSVG()),
-      this._smallButton("copy", t("exp.copySvg"), () => this.copySVG()),
-      this._smallButton("image", t("exp.snapshot"), () => this.snapshot()),
-    ]);
-    actions.body.appendChild(svgRow);
-
-    this.progressBox = h("div", { class: "job hidden" });
-    actions.body.appendChild(this.progressBox);
-    this.el.appendChild(actions.el);
-
-    this.setFormat(this.format);
-    this.refresh();
+    el.onchange = () => {
+      if (apply) apply(el.value);
+      else this.opt[key] = el.value;
+      this.refresh();
+    };
+    return el;
   }
-
-  _smallButton(iconName, label, onClick) {
-    const btn = h("button", { class: "btn outline", type: "button", style: "flex:1" }, [
-      h("span", { html: icon(iconName, 13) }),
-      h("span", { text: label }),
-    ]);
-    btn.addEventListener("click", onClick);
-    return btn;
-  }
-
-  /* ------------------------------------------------------------ state */
-
-  _setCanvas(patch) {
-    this.scene.setCanvas(patch, "canvas");
-    this.app.requestRender();
-    this.app.markDirty();
-    this.refresh();
-  }
-
-  setFormat(fmt) {
-    this.format = fmt;
-    for (const [key, btn] of this.formatButtons) {
-      btn.setAttribute("aria-pressed", String(key === fmt));
-    }
-    const video = VIDEO.includes(fmt);
-    this.videoOpts.classList.toggle("hidden", !video);
-    this.qualityRow.classList.toggle("hidden", !["jpg", "webp", "mp4", "webm"].includes(fmt));
-    this.syncFormatAvailability();
-  }
-
-  syncFormatAvailability() {
-    const caps = this.app.conn?.info?.engines;
-    const ffmpeg = caps ? caps.formats?.video?.mp4 !== false : true;
-    for (const [fmt, btn] of this.formatButtons) {
-      if (fmt === "mp4" || fmt === "webm") {
-        btn.disabled = !ffmpeg;
-        attachTooltip(btn, ffmpeg ? fmt.toUpperCase() : t("exp.videoNeedsFfmpeg", { fmt: fmt.toUpperCase() }));
+  number(key, title, min, max, step = 1, apply) {
+    const el = h("input", {
+      type: "number",
+      min,
+      max,
+      step,
+      inputmode: "decimal",
+      "aria-label": title,
+      dataset: { output: key },
+    });
+    el.onkeydown = (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter") el.blur();
+      if (e.key === "Escape") {
+        el.value = this.opt[key];
+        el.blur();
       }
-    }
+    };
+    el.onchange = () => {
+      if (Number.isFinite(el.valueAsNumber)) {
+        const next = clamp(step === 1 ? Math.round(el.valueAsNumber) : el.valueAsNumber, min, max);
+        if (apply) apply(next);
+        else this.opt[key] = next;
+      }
+      this.refresh();
+    };
+    return el;
   }
-
-  async loadCapabilities() {
-    try {
-      const info = await api.info({ refresh: true });
-      this.renderCapabilities(info);
-      this.app.conn.info = info;
-      this.syncFormatAvailability();
-    } catch {
-      this.renderOffline();
-    }
-  }
-
-  renderCapabilities(info) {
-    const caps = info.capabilities || {};
-    const engines = info.engines || {};
-    const rows = [
-      ["Chrome / Edge", caps.chrome, caps.chrome_path],
-      ["Firefox", caps.firefox, caps.firefox_path],
-      ["ffmpeg", caps.ffmpeg, caps.ffmpeg_path],
-      [t("exp.engine.rust"), caps.rust, (caps.rust_info || {}).path],
-      ["Pillow", caps.pillow, caps.pillow ? "" : t("about.notAvailable")],
-    ];
-    this.capsBox.innerHTML = "";
-    this.capsBox.appendChild(
-      h("div", { class: "cap" }, [
-        h("span", { html: icon("monitor", 12) }),
-        h("span", { text: `${info.os} · ${info.arch}` }),
-        h("span", { class: "v", text: `Python ${info.python}` }),
-      ])
+  build() {
+    const first = section(t("exp.output"));
+    first.body.className = "vector-fields";
+    this.thumb = h("canvas", { class: "out-preview", "aria-label": bi("当前帧预览", "Frame preview") });
+    this.previewTime = h("span", { class: "out-time" });
+    this.summary = h("span", { class: "out-summary" });
+    this.formats = h(
+      "div",
+      { class: "fmt-grid" },
+      formats.map((format) =>
+        h("button", {
+          type: "button",
+          class: "fmt",
+          text: format.toUpperCase(),
+          dataset: { format },
+          onclick: () => {
+            if (format !== "png" && this.opt.frame === "sequence") this.opt.frame = "now";
+            this.opt.format = format;
+            this.failure.replaceChildren();
+            this.refresh();
+          },
+        }),
+      ),
     );
-    for (const [label, ok, detail] of rows) {
-      this.capsBox.appendChild(
-        h("div", { class: "cap" }, [
-          h("span", { html: icon(ok ? "check" : "x", 12), class: ok ? "ok" : "no" }),
-          h("span", { text: label }),
-          h("span", { class: "v", text: ok ? shortPath(detail) || "✓" : t("about.notAvailable"), title: detail || "" }),
-        ])
-      );
-    }
-    if (engines.chain) {
-      this.capsBox.appendChild(
-        h("div", { class: "cap" }, [
-          h("span", { html: icon("zap", 12) }),
-          h("span", { text: t("about.chain") }),
-          h("span", { class: "v", text: engines.chain.join(" → ") }),
-        ])
-      );
-    }
-  }
-
-  renderOffline() {
-    this.capsBox.innerHTML = "";
-    this.capsBox.appendChild(
-      h("div", { class: "cap" }, [
-        h("span", { html: icon("warning", 12), class: "no" }),
-        h("span", { text: t("exp.offlineHint") }),
-      ])
+    first.body.append(this.thumb, line(this.summary, this.previewTime), this.formats);
+    this.svgMode = this.select("svg", "SVG", [
+      ["animation", bi("动画 SVG", "Animated SVG")],
+      ["still", bi("静态 SVG", "Static SVG")],
+    ]);
+    this.frame = this.select("frame", bi("静帧", "Still"), [
+      ["now", bi("当前播放头", "Current playhead")],
+      ["first", bi("首帧 · 0 秒", "First frame · 0 s")],
+      ["sequence", bi("PNG 序列 · ZIP", "PNG sequence · ZIP")],
+    ]);
+    this.range = this.select("range", bi("时间区间", "Range"), [
+      ["all", bi("完整动画", "Full animation")],
+      ["area", bi("工作区间", "Work area")],
+      ["custom", bi("自定义区间", "Custom range")],
+    ]);
+    this.fps = this.number("fps", t("exp.fps"), 1, 120);
+    this.duration = line(this.range, pair(t("exp.fps"), this.fps));
+    this.custom = line(
+      pair(bi("入点 / 秒", "In / s"), this.number("start", "In", 0, 600, "any")),
+      pair(bi("出点 / 秒", "Out / s"), this.number("end", "Out", 0, 600, "any")),
     );
-  }
-
-  syncSizes() {
-    this.widthField?._sync(this.doc.canvas.width);
-    this.heightField?._sync(this.doc.canvas.height);
-    this.durationField?._sync(this.doc.canvas.duration);
-    this.fpsField?._sync(this.doc.canvas.fps);
-    this.bgField?._sync(this.doc.canvas.background);
+    const size = (key) => this.number(key, t("exp." + key), 1, 8192, 1, (v) => setAxis(this.opt, key, v));
+    this.lock = button(
+      "",
+      "ratio",
+      () => {
+        this.opt.locked = !this.opt.locked;
+        this.opt.ratio = this.opt.width / this.opt.height;
+        this.refresh();
+      },
+      "btn icon outline",
+    );
+    this.lock.setAttribute("aria-label", bi("锁定宽高比", "Lock aspect ratio"));
+    this.lock.title = this.lock.getAttribute("aria-label");
+    const sizes = line(pair(t("exp.width"), size("width")), this.lock, pair(t("exp.height"), size("height")));
+    const preset = this.select(
+      "preset",
+      t("opt.preset"),
+      [
+        ["", t("opt.preset")],
+        ["canvas", bi("原始尺寸", "Original size")],
+        ...[
+          "3840x2160",
+          "1920x1080",
+          "1280x720",
+          "1080x1080",
+          "1080x1350",
+          "800x600",
+          "512x512",
+          "384x216",
+        ].map((str) => [str, str.replace("x", " × ")]),
+      ],
+      (value) => {
+        if (!value) return;
+        const { width, height } = this.doc.canvas;
+        [this.opt.width, this.opt.height] = value === "canvas" ? [width, height] : value.split("x").map(Number);
+        this.opt.ratio = this.opt.width / this.opt.height;
+        preset.value = "";
+      },
+    );
+    this.background = this.select("src", t("exp.background"), [
+      ["canvas", bi("画板背景", "Canvas")],
+      ["clear", t("exp.transparent")],
+      ["color", bi("自定颜色", "Custom colour")],
+    ]);
+    this.color = h("input", {
+      type: "color",
+      "aria-label": t("exp.background"),
+      dataset: { output: "color" },
+      onchange: (e) => {
+        this.opt.color = e.target.value;
+        this.refresh();
+      },
+    });
+    this.quality = pair(t("exp.quality"), this.number("quality", t("exp.quality"), 1, 100));
+    this.crf = pair(bi("CRF · 越低越清晰", "CRF · lower is sharper"), this.number("crf", "CRF", 1, 51));
+    this.sampling = this.select("supersample",bi("超采样","Antialiasing"),[
+        ["1",bi("1× · 快速草稿","1× · Draft")],
+        ["2",bi("2× · 标准","2× · Standard")],
+        ["3",bi("3× · 精细","3× · Fine")],
+        ["4",bi("4× · 高精度","4× · Extra fine")],
+    ],v=>this.opt.supersample=+v);
+    this.engine = this.select(
+      "engine",
+      t("exp.engine"),
+      ["auto", "chrome", "firefox", "rust", "raster"].map((key) => [key, t("exp.engine." + key)]),
+    );
+    this.notice = h("div", { class: "out-notice", role: "status" });
+    this.failure = h("div", { class: "out-error", role: "alert" });
+    this.goBtn = h(
+      "button",
+      {
+        type: "button",
+        class: "btn brand tall block",
+        dataset: { action: "export-now" },
+        onclick: () => this.run(),
+      },
+      [h("span", { html: icon("download", 15) }), h("span")],
+    );
+    first.body.append(
+      this.svgMode,
+      this.frame,
+      this.duration,
+      this.custom,
+      sizes,
+      line(preset, this.background, this.color),
+      this.quality,
+      this.crf,
+      this.engine,
+      this.sampling,
+      this.notice,
+      this.failure,
+    );
+    this.jobs = h("div", { class: "job-shelf" });
+    const actions = section(bi("本地 · 无需服务", "Local · no server"));
+    actions.body.className = "vector-fields";
+    actions.body.append(
+      line(
+        button(t("exp.downloadSvg"), "save-svg", () => this.saveSvg()),
+        button(t("exp.copySvg"), "copy-svg", () => this.saveSvg(true)),
+      ),
+      button(t("exp.snapshot"), "frame-png", () => this.localPng()),
+      button(t("studio.atlas"), "open-atlas", () => this.app.kit.atlas()),
+    );
+    const caps = section(t("exp.capabilities"));
+    this.capsBox = h("div", { class: "caps" });
+    caps.body.append(
+      this.capsBox,
+      button(
+        bi("重新检查", "Check again"),
+        "check-caps",
+        async () => {
+          await this.app.refreshCapabilities();
+          await this.queue.restore();
+        },
+        "btn sm outline block",
+      ),
+    );
+    const options = h("div", { class: "export-options" }, [first.el, this.jobs, actions.el, caps.el]);
+    this.el.append(options, h("div", { class: "render-bar" }, [this.goBtn]));
   }
 
   refresh() {
-    this.syncSizes();
-    const online = this.app.conn?.online;
-    this.goBtn.disabled = online === false || !!this.job;
-    if (online === false) {
-      this.goBtn.querySelector("span:last-child").textContent = t("exp.offline");
-    } else {
-      this.goBtn.querySelector("span:last-child").textContent = t("exp.go");
+    this.syncOptions();
+    const { opt } = this,
+      p = this.plan;
+    for (const el of this.el.querySelectorAll("[data-output]")) {
+      const key = el.dataset.output;
+      if (opt[key] != null && document.activeElement !== el) el.value = opt[key];
     }
-  }
-
-  /* ------------------------------------------------------------ export */
-
-  payload(overrides = {}) {
-    const video = VIDEO.includes(this.format);
-    return {
-      svg: sceneToSVG(this.scene, {
-        width: this.doc.canvas.width,
-        height: this.doc.canvas.height,
-        duration: this.doc.canvas.duration,
-        fps: this.doc.canvas.fps,
-      }),
-      format: this.format,
-      width: this.doc.canvas.width,
-      height: this.doc.canvas.height,
-      duration: video ? this.doc.canvas.duration : undefined,
-      fps: video ? this.doc.canvas.fps : undefined,
-      background: this.doc.canvas.background || null,
-      engine: this.engine,
-      quality: this.qualityField.value,
-      name: safeName(this.doc.name, "artwork"),
-      ...overrides,
-    };
-  }
-
-  async run() {
-    if (this.job) return;
-    const fmt = this.format;
-    this.goBtn.disabled = true;
-
-    if (fmt === "svg") {
-      this.downloadSVG();
-      this.goBtn.disabled = false;
-      return;
-    }
-
-    const payload = this.payload();
-    const video = VIDEO.includes(fmt);
-
-    try {
-      if (!video) {
-        this.showProgress({ stage: "raster", percent: null, message: t("exp.stage.raster") });
-        const { blob, filename } = await api.renderBytes(payload);
-        downloadBlob(blob, filename);
-        this.finishProgress(t("exp.done", { name: filename }));
-        toast(t("exp.done", { name: filename }), { kind: "ok" });
-        return;
-      }
-
-      const frames = Math.max(1, Math.round(this.doc.canvas.duration * this.doc.canvas.fps));
-      this.showProgress({ stage: "starting", percent: 0, message: t("exp.estimate", { n: frames }) });
-      const started = await api.startJob(payload);
-      this.job = started.job.id;
-      this.abort = new AbortController();
-
-      const done = await api.followJob(this.job, {
-        signal: this.abort.signal,
-        onUpdate: (job) => this.showProgress(job),
-      });
-      const blob = await api.jobResult(done.id);
-      downloadBlob(blob, done.filename);
-      this.finishProgress(t("exp.done", { name: done.filename }));
-      toast(t("exp.done", { name: done.filename }), { kind: "ok" });
-    } catch (err) {
-      if (err instanceof ApiError && err.message === "cancelled") {
-        this.finishProgress(t("exp.cancelled"), "warn");
-      } else {
-        this.finishProgress(`${t("exp.failed")}: ${err.message}`, "err");
-        toast(err.message || t("exp.failed"), { kind: "err" });
-      }
-    } finally {
-      this.job = null;
-      this.abort = null;
-      this.goBtn.disabled = this.app.conn?.online === false;
-    }
-  }
-
-  showProgress(job) {
-    this.progressBox.classList.remove("hidden");
-    const percent = job.percent;
-    const stageLabel = t(`exp.stage.${job.stage}`) === `exp.stage.${job.stage}` ? job.stage : t(`exp.stage.${job.stage}`);
-    this.progressBox.innerHTML = "";
-    const cancelled = job.state === "cancelled";
-
-    this.progressBox.appendChild(
-      h("div", { class: "top" }, [
-        h("span", { class: "stage-name", text: cancelled ? t("exp.cancelled") : stageLabel }),
-        h("span", { class: "pct", text: percent === null || percent === undefined ? "…" : `${percent}%` }),
-        this.job
-          ? (() => {
-              const btn = h("button", { class: "btn icon sm ghost-danger", type: "button", html: icon("x", 12) });
-              attachTooltip(btn, t("exp.cancel"));
-              btn.addEventListener("click", () => this.abort?.abort());
-              return btn;
-            })()
-          : null,
-      ])
+    for (const btn of this.formats.children)
+      btn.setAttribute("aria-pressed", String(btn.dataset.format === opt.format));
+    this.lock.innerHTML = icon(opt.locked ? "lock" : "unlock", 15);
+    this.lock.setAttribute("aria-pressed", String(opt.locked));
+    this.range.querySelector('[value="area"]').disabled = !this.doc.range;
+    hide(this.svgMode, !p.local);
+    this.frame.querySelector('[value="sequence"]').hidden = opt.format !== "png";
+    hide(this.frame, p.animated && p.format !== "zip");
+    hide(this.duration, !p.animated);
+    hide(this.custom, !p.animated || opt.range !== "custom");
+    hide(this.color, opt.src !== "color");
+    hide(this.quality, !["webp", "jpg"].includes(p.format));
+    hide(this.crf, !p.video);
+    hide(this.engine, p.local);
+    hide(this.sampling, p.local || !["rust","raster"].includes(p.engine));
+    this.notice.replaceChildren(...[...p.errors, ...p.warnings].map((text) => h("div", { text })));
+    this.notice.classList.toggle("error", !!p.errors.length);
+    this.summary.textContent = `${p.width} × ${p.height}` + (p.animated ? ` · ${p.frames}f @ ${p.fps}` : "");
+    this.capsBox.replaceChildren(
+      ...[
+        ["Chrome", this.caps?.chrome],
+        ["Firefox", this.caps?.firefox],
+        ["FFmpeg", this.caps?.ffmpeg],
+        ["Rust", this.caps?.rust],
+        ["Pillow", this.caps?.pillow],
+        ["HarmonyOS Sans", this.caps?.studio_fonts],
+      ].map(([label, state]) =>
+        h("div", { class: "cap" }, [
+          label,
+          h("span", {
+            class: "v " + (state ? "ok" : "no"),
+            text: state == null ? "—" : state ? bi("可用", "Ready") : bi("未找到", "Missing"),
+          }),
+        ]),
+      ),
     );
-
-    const bar = h("div", { class: `progress${percent === null || percent === undefined ? " indeterminate" : ""}` }, [h("i")]);
-    if (percent !== null && percent !== undefined) bar.firstChild.style.width = `${percent}%`;
-    this.progressBox.appendChild(bar);
-
-    if (job.total) {
-      this.progressBox.appendChild(
-        h("div", { class: "note", text: `${job.done} / ${job.total} · ${num(job.elapsed || 0, 1)}s` })
-      );
-    } else if (job.message) {
-      this.progressBox.appendChild(h("div", { class: "note", text: job.message }));
-    }
+    this.preview();
+    this.syncJobs();
+    if (p.errors.length && this.el.isConnected) this.notice.scrollIntoView({ block: "nearest" });
   }
 
-  finishProgress(message, kind = "ok") {
-    if (!this.progressBox) return;
-    this.progressBox.innerHTML = "";
-    this.progressBox.classList.remove("hidden");
-    this.progressBox.appendChild(
-      h("div", { class: "top" }, [
-        h("span", { html: icon(kind === "err" ? "warning" : kind === "warn" ? "info" : "check", 13), class: kind }),
-        h("span", { class: "stage-name", text: message }),
-      ])
-    );
-    setTimeout(() => this.progressBox?.classList.add("hidden"), 6000);
-  }
-
-  /* ------------------------------------------------------------ svg helpers */
-
-  svgText() {
-    return sceneToSVG(this.scene, {
-      width: this.doc.canvas.width,
-      height: this.doc.canvas.height,
-      duration: this.doc.canvas.duration,
-      fps: this.doc.canvas.fps,
+  preview() {
+    if (!this.el.isConnected || this.previewFrame) return;
+    this.previewFrame = requestAnimationFrame(() => {
+      this.previewFrame = 0;
+      const plan = this.plan;
+      if (!Number.isFinite(plan.width / plan.height)) return;
+      const scale = Math.min(640 / plan.width, 320 / plan.height);
+      const t0 = plan.animated ? this.doc.time : plan.start;
+      const image = this.app.stage.snapshot(plan.width * scale, plan.height * scale, t0, plan.background);
+      this.thumb.width = image.width;
+      this.thumb.height = image.height;
+      this.thumb.getContext("2d").drawImage(image, 0, 0);
+      this.previewTime.textContent = `${num(t0, 3)} s`;
     });
   }
 
-  downloadSVG() {
-    const name = `${safeName(this.doc.name, "artwork")}.svg`;
-    downloadBlob(new Blob([this.svgText()], { type: "image/svg+xml" }), name);
-    toast(t("exp.done", { name }), { kind: "ok" });
-  }
-
-  async copySVG() {
-    const svg = this.svgText();
+  async run() {
+    this.failure.replaceChildren();
     try {
-      await navigator.clipboard.writeText(svg);
-      toast(t("st.copied"), { kind: "ok" });
-    } catch {
-      toast(t("st.copyFailed"), { kind: "warn" });
+      const plan = this.plan;
+      if (plan.local) return await this.saveSvg();
+      const payload = exportRequest(this.app.scene, plan);
+      if (new Blob([JSON.stringify(payload)]).size > 32 * 1024 ** 2)
+        throw Error(
+          bi("请求超过 32 MiB，请缩短区间或降低帧率。", "Request >32 MiB. Shorten the range or lower fps."),
+        );
+      await this.queue.submit(payload);
+      this.jobs.scrollIntoView({ block: "nearest" });
+    } catch (e) {
+      this.showFailure(e);
     }
   }
 
-  /** Save the current frame as a PNG without leaving the studio. */
-  snapshot() {
-    const { canvas } = this.app.stage.snapshot(this.doc.canvas.width, this.doc.canvas.height, this.doc.time);
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const name = `${safeName(this.doc.name, "artwork")}-${this.doc.time.toFixed(2)}s.png`;
-      downloadBlob(blob, name);
-      toast(t("exp.done", { name }), { kind: "ok" });
-    }, "image/png");
-  }
-
-  showMenu(evt) {
-    menu(
-      [
-        { label: t("exp.downloadSvg"), icon: "file", onClick: () => this.downloadSVG() },
-        { label: t("exp.copySvg"), icon: "copy", onClick: () => this.copySVG() },
-        { label: t("exp.snapshot"), icon: "image", onClick: () => this.snapshot() },
-      ],
-      { x: evt.clientX, y: evt.clientY }
+  showFailure(e) {
+    this.failure.replaceChildren(
+      h("span", { text: t("exp.failed") + ": " + e.message }),
+      button(bi("重试", "Retry"), "retry-submit", () => this.run()),
     );
+    this.failure.scrollIntoView({ block: "nearest" });
+  }
+
+  syncJobs() {
+    const plan = this.plan;
+    this.goBtn.disabled = !!plan.errors.length || (!plan.local && this.queue.busy);
+    this.goBtn.lastChild.textContent = plan.local
+      ? t("exp.downloadSvg")
+      : this.queue.busy
+        ? bi("正在排队…", "Queueing…")
+        : t("exp.go");
+    const current = this.queue.list;
+    // Preserve the live cancel button (and keyboard focus) between SSE events.
+    const keep = new Set(current.map((job) => job.id));
+    for (const row of this.jobs.querySelectorAll(".job")) if (!keep.has(row.dataset.id)) row.remove();
+    if (!current.length) {
+      this.jobs.replaceChildren();
+      return;
+    }
+    if (!this.jobs.firstChild)
+      this.jobs.append(
+        h("div", {
+          class: "shelf-title",
+          text: bi("本机任务 · 完成后最多保留 30 分钟", "Local jobs · up to 30 minutes after completion"),
+        }),
+      );
+    let previous = this.jobs.firstChild;
+    for (const job of current) {
+      const { id, engine, requested_engine: requested, stage, state } = job;
+      const done = state === "done",
+        failed = state === "error" || state === "cancelled";
+      const title = done
+        ? job.filename
+        : failed
+          ? state === "cancelled"
+            ? t("exp.cancelled")
+            : t("exp.failed")
+          : t("exp.stage." + stage);
+      const ratio = job.percent ?? 0;
+      const text =
+        `${requested || "auto"} → ${engine || "…"}` + (job.total > 1 ? ` · ${job.done}/${job.total}` : "");
+      const existing = Array.from(this.jobs.children).find((el) => el.dataset.id === id);
+      if (existing && existing.dataset.state === state) {
+        if (existing.previousElementSibling !== previous) previous.after(existing);
+        previous = existing;
+        const progress = existing.querySelector("progress");
+        if (progress) {
+          progress.value = ratio;
+          progress.setAttribute("aria-label", title);
+          const label = existing.querySelector("strong");
+          label.title = label.textContent = title;
+          existing.querySelector(".job-meta").textContent = text;
+        }
+        continue;
+      }
+      const action = done
+        ? button(bi("再次下载", "Download"), "job-download", () => this.queue.download(id))
+        : failed
+          ? button(bi("重试", "Retry"), "job-retry", () => this.queue.retry(id))
+          : button(t("exp.cancel"), "job-cancel", () => this.queue.cancel(id));
+      const row = h("div", { class: "job", dataset: { state, id } }, [
+        h("strong", { class: "truncate", text: title, title }),
+        !failed && !done && h("progress", { max: 100, value: ratio, "aria-label": title }),
+        failed && job.error && state === "error" && h("span", { class: "out-error", text: job.error }),
+        line(h("span", { class: "job-meta", text }), action),
+      ]);
+      const focused = existing?.contains(document.activeElement);
+      existing?.remove();
+      previous.after(row);
+      previous = row;
+      if (focused) action.focus({ preventScroll: true });
+    }
+  }
+
+  async saveSvg(copy = false) {
+    try {
+      const plan = outputPlan(this.doc, { ...this.opt, format: "svg" }, this.caps, this.app.conn.online);
+      const req = exportRequest(this.app.scene, plan);
+      if (copy) {
+        await navigator.clipboard.writeText(req.svg);
+        toast(t("st.copied"), { kind: "ok" });
+      } else downloadBlob(new Blob([req.svg], { type: "image/svg+xml" }), req.name + ".svg");
+    } catch (error) {
+      this.showFailure(error);
+    }
+  }
+
+  async localPng() {
+    try {
+      const { width, height, background } = this.plan;
+      if (width * height > 24 * 1024 ** 2 || width > 8192 || height > 8192)
+        throw Error(bi("请减小尺寸。", "Reduce output size."));
+      const time = this.opt.frame === "first" ? 0 : this.doc.time;
+      const canvas = this.app.stage.snapshot(width, height, time, background);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      if (!blob) throw Error(bi("无法生成快照。", "Snapshot failed."));
+      downloadBlob(blob, `${safeName(this.doc.name, "artwork")}-${time.toFixed(3)}s.png`);
+    } catch (error) {
+      this.showFailure(error);
+    }
   }
 }
-
-function shortPath(path) {
-  if (!path) return "";
-  const parts = String(path).split(/[\\/]/);
-  return parts.length <= 2 ? path : `…${parts.slice(-2).join("/")}`;
-}
-
 export { iconButton };

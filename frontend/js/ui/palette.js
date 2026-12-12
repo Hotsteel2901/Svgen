@@ -19,6 +19,7 @@ export const PROP_COLOR = {
   scaleY: "var(--c-scale)",
   opacity: "var(--c-opacity)",
   strokeWidth: "var(--c-ease)",
+  dashOffset: "var(--info)",
 };
 
 /** Fallback for a property that has no assigned hue yet. */

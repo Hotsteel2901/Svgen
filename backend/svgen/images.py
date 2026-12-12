@@ -2,13 +2,60 @@
 available. These are used both for still exports and for video frame assembly.
 """
 
-import math
+import io
+import json
 import struct
+import zipfile
 import zlib
 
 # --------------------------------------------------------------------------
 # PNG
 # --------------------------------------------------------------------------
+
+
+class PngSequence:
+    """Store already compressed RGBA PNGs; keep only one uncompressed frame.
+
+    Names and timestamps are deterministic. The manifest is deliberately free
+    of project names, paths, account data, and embedded SVG or system metadata.
+    """
+
+    MAX_BYTES = 128 * 1024**2
+
+    def __init__(self, width, height, fps, frames):
+        self.width, self.height = width, height
+        self.output = io.BytesIO()
+        self.archive = zipfile.ZipFile(self.output, "w", compression=zipfile.ZIP_STORED)
+        self.count = 0
+        self.frames = frames
+        self._png = None
+        metadata = {"width": width, "height": height, "frames": frames,
+                    "fps": fps, "startNumber": 1, "pattern": "frame-%06d.png",
+                    "timeBase": [1, fps]}
+        self.archive.writestr(zipfile.ZipInfo("sequence.json"),
+                              json.dumps(metadata, sort_keys=True).encode("utf-8"))
+
+    def append(self, rgba, *, repeat=False):
+        # The compositor explicitly certifies that a held frame is identical.
+        # Keep its compressed form, not a history of uncompressed pixels.
+        if not repeat or self._png is None:
+            self._png = write_png(self.width, self.height, rgba)
+        data = self._png
+        # Include room for the local header and the central directory.
+        if self.output.tell() + len(data) + 128 * (self.count + 3) > self.MAX_BYTES:
+            raise ValueError("PNG ZIP exceeds 128 MiB; shorten the range or reduce the size")
+        self.count += 1
+        self.archive.writestr(zipfile.ZipInfo(f"frame-{self.count:06d}.png"), data)
+
+    def close(self):
+        self.archive.close()
+        self.output.close()
+
+    def finish(self):
+        self.archive.close()
+        if self.count != self.frames:
+            raise ValueError("Incomplete PNG sequence")
+        return self.output.getvalue()
 
 
 def write_png(width, height, rgba) -> bytes:
@@ -25,14 +72,26 @@ def write_png(width, height, rgba) -> bytes:
 
     sig = b"\x89PNG\r\n\x1a\n"
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
-    raw = bytearray()
+    if width <= 0 or height <= 0 or len(rgba) != width * height * 4:
+        raise ValueError("Wrong PNG frame size")
     stride = width * 4
+    # Sub is (byte[i] - byte[i-4]) mod 256. Expand the row into 16-bit
+    # little-endian lanes. Setting bit 8 in each minuend prevents borrowing
+    # from the next lane; taking the low byte implements the modulo. This
+    # avoids a Python loop over millions of channels without needing NumPy.
+    lanes = bytearray(stride * 2)
+    guard = int.from_bytes(b"\x00\x01" * stride, "little")
+    carry = (1 << (16 * (stride - 4))) - 1
+    compressor = zlib.compressobj(5)
+    encoded = bytearray()
     for y in range(height):
-        row = rgba[y * stride:(y + 1) * stride]
-        raw.append(1)  # filter type 1 (Sub): byte minus the byte 4 back
-        raw += row[:4]
-        raw += bytes([(b - row[i - 4]) & 0xFF for i, b in enumerate(row[4:], 4)])
-    idat = zlib.compress(bytes(raw), 9)
+        lanes[::2] = rgba[y * stride:(y + 1) * stride]
+        values = int.from_bytes(lanes, "little")
+        sub = (values | guard) - ((values & carry) << 64)
+        row = sub.to_bytes(stride * 2, "little")[::2]
+        encoded.extend(compressor.compress(b"\x01" + row))
+    encoded.extend(compressor.flush())
+    idat = bytes(encoded)
     return sig + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
 
 
@@ -209,6 +268,16 @@ def _octree_quantize(rgba):
     well under a second, and a frame whose pixels are all transparent still
     yields a usable palette instead of dividing by zero.
     """
+    # Preserve exact antialiased colours for flat vector art. The fallback
+    # histogram intentionally bins colours and is only needed above 255.
+    exact = set()
+    for i in range(0, len(rgba), 4):
+        if rgba[i + 3] >= 128:
+            exact.add((rgba[i], rgba[i+1], rgba[i+2]))
+            if len(exact) > _GIF_MAX_COLORS:
+                break
+    else:
+        return sorted(exact)
     hist = _color_histogram(rgba)
     if not hist:
         return []
@@ -331,6 +400,75 @@ def _gif_encode(width, height, rgba, palette, transparency_idx=None):
     return bytes(header) + bytes(blocks)
 
 
+def gif_delays(duration, count):
+    """Rounded cumulative boundaries (GIF units are hundredths of a second).
+
+    Avoid sub-20ms frames; many desktop and mobile players stretch them to
+    100ms. The caller samples at <= 50fps. A non-integral last frame shares
+    its fractional time with the others, not one full rounding error each.
+    """
+    ticks = max(2 * count, int(duration * 100 + .5))
+    last = 0
+    for i in range(1, count + 1):
+        end = (ticks * i + count // 2) // count
+        yield end - last
+        last = end
+
+
+class GifStream:
+    """One bounded RGBA frame at a time, with per-frame colour tables.
+
+    Both bundled codecs generate a 256-entry GCT and a NETSCAPE extension.
+    Retain the first header; where a later palette differs, move its GCT to
+    the local colour table of the image descriptor. All delays are supplied
+    to the actual codec, not patched by searching compressed image data.
+    """
+    def __init__(self, width, height, native=True):
+        self.w, self.h = width, height
+        self.native = native
+        self.palette = None
+        self.out = bytearray()
+        self._last = None
+        self._delay = None
+
+    def append(self, rgba, delay_cs, *, repeat=False):
+        if len(rgba) != self.w * self.h * 4:
+            raise ValueError("wrong GIF frame size")
+        encode = write_gif if self.native else _py_write_gif
+        # At e.g. 24 fps the delay may alternate. It is part of the frame:
+        # re-encode when it changes, never search/patch image bytes.
+        if not repeat or self._last is None or delay_cs != self._delay:
+            self._last = encode([rgba], self.w, self.h, delay_cs, True)
+            self._delay = delay_cs
+        one = self._last
+        end_palette = 13 + 256 * 3
+        start = end_palette + 19  # NETSCAPE2.0 application extension
+        descriptor = start + 8   # graphic control extension
+        if (one[:6] != b"GIF89a" or one[10] != 0xf7 or
+                one[start:start+3] != b"\x21\xf9\x04" or
+                one[descriptor] != 0x2c or one[descriptor + 9] != 0 or one[-1] != 0x3b):
+            raise ValueError("unrecognized GIF frame layout")
+        palette = one[13:end_palette]
+        if self.palette is None:
+            self.out.extend(one[:start])
+            self.palette = palette
+        if palette == self.palette:
+            self.out.extend(one[start:-1])
+        else:
+            self.out.extend(one[start:descriptor + 9])
+            self.out.append(0x87)  # local colour table, 256 entries
+            self.out.extend(palette)
+            self.out.extend(one[descriptor+10:-1])
+        if len(self.out) > 512 * 1024**2:
+            raise ValueError("GIF exceeds 512 MiB; reduce size, duration or frame rate")
+
+    def finish(self):
+        if not self.out:
+            raise ValueError("no GIF frames")
+        self.out.append(0x3b)
+        return bytes(self.out)
+
+
 def write_gif(frames, width, height, delay_cs=5, loop=True, disposal=2):
     """frames: list of (rgba bytes).
 
@@ -343,8 +481,9 @@ def write_gif(frames, width, height, delay_cs=5, loop=True, disposal=2):
         from . import rslib
         if rslib.available():
             return rslib.encode_gif(list(frames), width, height, delay_cs, loop)
-    except Exception:
-        pass
+    except (ImportError, OSError, RuntimeError) as exc:
+        from .logs import log
+        log.warn(f"Native GIF unavailable, using Python: {exc}")
     return _py_write_gif(frames, width, height, delay_cs, loop, disposal)
 
 
@@ -392,7 +531,7 @@ def _py_write_gif(frames, width, height, delay_cs=5, loop=True, disposal=2):
 
 
 def _pil():
-    from PIL import Image  # noqa
+    from PIL import Image
     return Image
 
 

@@ -115,7 +115,7 @@ def test_bake_produces_distinct_frames():
 def test_bake_honours_parent_attribute():
     """data-svgen-parent must land the value on the named group, not the child."""
     root, frames, _ = animate.frames(ANIMATED_SVG, duration=1.0, fps=2)
-    first, last = frames[0][1], frames[-1][1]
+    first = frames[0][1]
     import re
 
     m0 = re.search(r'id="e1p" transform="([^"]*)"', first)
@@ -471,7 +471,6 @@ def test_fill_remove_restores_base():
 
 
 def test_colour_parsing_hardening():
-    from svgen.escape import parse_color
 
     assert_true(parse_color("#ggg") is None, "#ggg should be rejected, not raise")
     assert_true(parse_color("#12345") is None, "5-digit hex should be rejected")
@@ -699,6 +698,10 @@ def main():
         ("images: png round trip", test_png_decoder_roundtrip),
         ("hygiene: no temp leaks", test_no_temp_file_leak),
     ]
+    from upgrade import extend
+    extend(checks, Skip)
+    from film_render import register
+    register(checks, Skip)
     if FAST:
         checks = [c for c in checks if "mp4" not in c[0] and "gif" not in c[0]]
 

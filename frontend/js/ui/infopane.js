@@ -7,27 +7,7 @@ import { section, selectField, row } from "./controls.js";
 import { api } from "../net/api.js";
 import { SCENE_VERSION } from "../core/scene.js";
 
-const SHORTCUTS = [
-  ["help.tools", [
-    ["V", "tool.select"], ["P", "tool.pen"], ["B", "tool.path"], ["T", "tool.text"],
-    ["R", "tool.rect"], ["U", "tool.rounded"], ["O", "tool.ellipse"], ["L", "tool.line"],
-    ["A", "tool.arrow"], ["G", "tool.polygon"], ["S", "tool.star"], ["H", "tool.hand"],
-    ["I", "tool.eyedropper"], ["X", "tool.swapColors"],
-  ]],
-  ["help.editing", [
-    ["Ctrl+Z", "edit.undo"], ["Ctrl+Shift+Z", "edit.redo"], ["Ctrl+D", "edit.duplicate"],
-    ["Del", "edit.delete"], ["Ctrl+A", "edit.selectAll"], ["K", "insp.addKey"],
-    ["Ctrl+S", "file.save"], ["Ctrl+O", "file.open"],
-  ]],
-  ["help.playback", [
-    ["Space", "tl.play"], ["Home", "tl.toStart"], ["End", "tl.toEnd"],
-    ["[", "tl.prevKey"], ["]", "tl.nextKey"],
-  ]],
-  ["help.view", [
-    ["Shift+1", "view.zoomFit"], ["Ctrl+0", "view.zoom100"],
-    ["Ctrl+'", "view.grid"], ["Ctrl+Shift+O", "view.onion"],
-  ]],
-];
+import { SHORTCUTS } from "../core/shortcuts.js";
 
 const MOUSE = [
   ["help.pan", "Middle drag · Space drag"],
@@ -57,7 +37,7 @@ export class InfoPane {
     about.body.appendChild(
       h("div", { class: "info-block" }, [
         h("div", { html: `<b>${t("app.name")} ${t("app.tagline")}</b>` }),
-        h("div", { text: `${t("about.version")} 2.0 · scene v${SCENE_VERSION}` }),
+        h("div", { text: `SVGen Studio · ${t("about.version")} / scene v${SCENE_VERSION}` }),
       ])
     );
 
@@ -92,13 +72,15 @@ export class InfoPane {
     const clear = h("button", { class: "btn outline block", type: "button", text: t("about.clearStorage"), style: "margin-top:8px" });
     clear.addEventListener("click", () => {
       this.app.clearAutosave();
-      this.app.toastMessage(t("about.cleared"), "ok");
+
     });
     storage.body.appendChild(clear);
     this.el.appendChild(storage.el);
 
     /* shortcuts */
     const keys = section(t("about.shortcuts"));
+    keys.body.appendChild(h("button", {class:"btn outline block",type:"button",
+      text:t("studio.slots")+" · Shift+K",onclick:()=>this.app.kit.numberSlots()}));
     for (const [groupKey, list] of SHORTCUTS) {
       keys.body.appendChild(h("div", { class: "micro", text: t(groupKey), style: "margin:8px 0 4px" }));
       const table = h("table", { class: "shortcut-table" });

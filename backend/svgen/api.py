@@ -24,15 +24,17 @@ through /api/jobs so the UI can show progress and allow cancellation.
 
 import gzip
 import json
+import math
 import os
 import re
 import threading
 import time
 import urllib.parse
-
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import platform, jobs as jobs_mod, renderer, animate, __version__
+from . import __version__, animate, platform, renderer
+from . import jobs as jobs_mod
+from .framecache import MAX_SAMPLES
 from .logs import log
 from .platform import fs
 
@@ -82,11 +84,33 @@ class Handler(BaseHTTPRequestHandler):
     disable_nagle_algorithm = True
 
     # -- plumbing --------------------------------------------------------
-    def log_message(self, fmt, *args):  # noqa: A003 - stdlib signature
+    def log_message(self, fmt, *args):
         log.debug("%s - %s" % (self.address_string(), fmt % args))
 
+    def _trusted_origin(self):
+        # Jobs can include the user's complete document. Do not let a page
+        # on another site read it or submit renders to the local server.
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return self.headers.get("Sec-Fetch-Site") != "cross-site"
+        host = self.headers.get("Host")
+        return bool(host) and (origin in ("http://" + host, "https://" + host) or
+            (origin.startswith(("http://", "https://")) and
+             origin == os.environ.get("SVGEN_ALLOWED_ORIGIN")))
+
+    def _reject_origin(self):
+        if self._trusted_origin():
+            return False
+        self.close_connection = True
+        self._error("Untrusted browser origin. Use the Studio URL on this server.", 403)
+        return True
+
     def _cors(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Vary", "Origin")
+        origin = self.headers.get("Origin")
+        if not origin or not self._trusted_origin():
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Max-Age", "600")
@@ -113,6 +137,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         if filename:
             quoted = urllib.parse.quote(filename)
+            # HTTP/1 header values are Latin-1: keep the original in filename*.
+            filename = filename.encode("ascii", "replace").decode("ascii").replace("?", "_")
             self.send_header(
                 "Content-Disposition",
                 'attachment; filename="%s"; filename*=UTF-8\'\'%s' % (filename, quoted),
@@ -145,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         try:
             parsed = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
             raise ApiError("invalid JSON body: %s" % exc)
         if not isinstance(parsed, dict):
             raise ApiError("JSON body must be an object")
@@ -153,6 +179,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- verbs -----------------------------------------------------------
     def do_OPTIONS(self):
+        if self._reject_origin():
+            return
         self.send_response(204)
         self._cors()
         self.send_header("Content-Length", "0")
@@ -165,19 +193,23 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         try:
             if path.startswith("/api/"):
+                if self._reject_origin():
+                    return
                 return self._api_get(path)
             return self._serve_static(path)
         except ApiError as exc:
             return self._error(exc, exc.code)
         except (BrokenPipeError, ConnectionResetError):
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             import traceback
 
             log.error("GET %s failed: %s\n%s" % (path, exc, traceback.format_exc()))
             return self._error("internal error: %s" % exc, 500)
 
     def do_DELETE(self):
+        if self._reject_origin():
+            return
         path = urllib.parse.urlparse(self.path).path
         try:
             match = _JOB_PATH.match(path)
@@ -188,10 +220,12 @@ class Handler(BaseHTTPRequestHandler):
                 jobs_mod.manager().cancel(job.id)
                 return self._json({"ok": True, "job": job.to_dict()})
             return self._error("not found", 404)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return self._error(str(exc), 500)
 
     def do_POST(self):
+        if self._reject_origin():
+            return
         path = urllib.parse.urlparse(self.path).path
         try:
             data = self._read_body()
@@ -204,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(str(exc), 422)
         except (BrokenPipeError, ConnectionResetError):
             return
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             import traceback
 
             tb = traceback.format_exc()
@@ -243,7 +277,9 @@ class Handler(BaseHTTPRequestHandler):
                 if job.state != jobs_mod.DONE:
                     return self._error("job is %s" % job.state, 409, job=payload)
                 return self._bytes(job.result or b"", job.mime, job.filename)
-            return self._json({"ok": True, "job": job.to_dict(include_result=True)})
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            full = query.get("summary") != ["1"]
+            return self._json({"ok": True, "job": job.to_dict(include_result=full)})
 
         return self._error("not found", 404)
 
@@ -269,7 +305,7 @@ class Handler(BaseHTTPRequestHandler):
             result = renderer.render(
                 request["svg"], request["format"], request["width"], request["height"],
                 request["duration"], request["fps"], request["background"],
-                request["engine"], request["quality"],
+                request["engine"], request["quality"], supersample=request["supersample"],
             )
             mime = jobs_mod.MIME_BY_EXT.get(request["format"], "application/octet-stream")
             filename = "%s.%s" % (request["name"], request["format"])
@@ -299,6 +335,13 @@ class Handler(BaseHTTPRequestHandler):
                 "max_body": MAX_BODY,
                 "max_dimension": renderer.MAX_DIMENSION,
                 "max_fps": 120,
+                "max_gif_fps": 50,
+                "max_pixels": renderer.MAX_OUTPUT_PIXELS,
+                "max_samples": MAX_SAMPLES,
+                "max_jobs": jobs_mod.MAX_JOBS,
+                "request_bytes": jobs_mod.REQUEST_BYTE_LIMIT,
+                "result_bytes": jobs_mod.RESULT_BYTE_LIMIT,
+                "job_ttl": jobs_mod.JOB_TTL,
             },
         }
 
@@ -330,28 +373,41 @@ class Handler(BaseHTTPRequestHandler):
         fmt = str(data.get("format") or "png").lower().lstrip(".")
         if fmt not in renderer.SUPPORTED:
             raise ApiError("unsupported format %r" % fmt)
-        fps = _int_or(data.get("fps"), 30, 1, 120)
+        fps = _opt_int(data.get("fps"), 1, 120) or 30
         width = _opt_int(data.get("width"), 1, renderer.MAX_DIMENSION)
         height = _opt_int(data.get("height"), 1, renderer.MAX_DIMENSION)
+        if width and height and width * height > renderer.MAX_OUTPUT_PIXELS:
+            raise ApiError("Canvas exceeds 24 Mi pixels; reduce dimensions")
         quality = _opt_int(data.get("quality"), 1, 100)
         duration = data.get("duration")
         if duration is not None:
+            if isinstance(duration, bool):
+                raise ApiError("duration must be a number")
             try:
                 duration = float(duration)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise ApiError("duration must be a number")
-            if duration <= 0 or duration > 600:
+            if not math.isfinite(duration) or duration <= 0 or duration > 600:
                 raise ApiError("duration must be between 0 and 600 seconds")
         if fmt in renderer.SUPPORTED_VIDEO and duration is None:
             try:
                 duration = float(animate.timeline_info(svg_text).get("duration") or 3.0)
-            except Exception:
+            except (TypeError, ValueError, ArithmeticError):
                 duration = 3.0
             duration = max(0.05, min(600.0, duration))
 
         engine = str(data.get("engine") or "auto")
         if engine not in ("auto", "chrome", "firefox", "rust", "raster"):
             raise ApiError("unknown engine %r" % engine)
+        supersample = _opt_int(data.get("supersample"), 1, 4) or 2
+        if supersample != 2 and engine not in ("rust", "raster"):
+            raise ApiError("Custom supersampling requires rust or raster")
+        if width and height:
+            w, h = width, height
+            if fmt in ("mp4","webm"):
+                w, h = w + w % 2, h + h % 2
+            if w * h * supersample ** 2 > MAX_SAMPLES:
+                raise ApiError("Supersampling exceeds 96 Mi samples. Reduce size or sampling.")
 
         background = data.get("background")
         if background in ("", "transparent", "none"):
@@ -359,7 +415,7 @@ class Handler(BaseHTTPRequestHandler):
         elif background is not None:
             from .escape import parse_color
 
-            if parse_color(background) is None:
+            if not isinstance(background, str) or len(background) > 128 or parse_color(background) is None:
                 raise ApiError("background must be a CSS colour or null")
 
         name = _safe_name(data.get("name"))
@@ -371,6 +427,7 @@ class Handler(BaseHTTPRequestHandler):
             "duration": duration,
             "fps": fps,
             "quality": quality,
+            "supersample": supersample,
             "engine": engine,
             "background": background,
             "name": name,
@@ -497,7 +554,13 @@ def _guard_svg(svg_text):
     of nested entity definitions can balloon into hundreds of megabytes. There
     is no legitimate reason for a drawing to arrive with a DOCTYPE.
     """
-    head = svg_text[:4096].lower()
+    if not isinstance(svg_text, str):
+        raise ApiError("expected SVG text")
+    try:
+        svg_text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ApiError("invalid UTF-8 in SVG") from None
+    head = svg_text.lower()
     if "<!doctype" in head or "<!entity" in head:
         raise ApiError("DOCTYPE/ENTITY declarations are not accepted")
     if len(svg_text) > MAX_BODY:
@@ -527,22 +590,16 @@ def _safe_name(name):
     return cleaned[:80] or "artwork"
 
 
-def _int_or(value, default, lo, hi):
-    try:
-        n = int(value)
-    except (TypeError, ValueError):
-        return default
-    return max(lo, min(hi, n))
-
-
 def _opt_int(value, lo, hi):
     if value is None or value == "":
         return None
     try:
-        n = int(round(float(value)))
-    except (TypeError, ValueError):
-        raise ApiError("expected a number, got %r" % (value,))
-    return max(lo, min(hi, n))
+        n = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ApiError("expected a numeric value") from None
+    if isinstance(value, bool) or not n.is_integer() or not lo <= n <= hi:
+        raise ApiError("expected an integer between %d and %d" % (lo, hi))
+    return int(n)
 
 
 def _default_static_dir():

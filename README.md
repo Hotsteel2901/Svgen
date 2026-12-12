@@ -1,314 +1,196 @@
 # SVGen Studio — SVG Drawing & Animation Studio
 
-> [中文文档](README_zh.md) · **English**
+> [中文文档](README_zh.md) · **English** · [Changes](CHANGELOG.md) · [Workbench guide](docs/WORKBENCH.md#english) · [Animation guide](docs/FILM.md#english) · [R3 report (中文)](docs/R3-ACCEPTANCE-zh.md) · [First upgrade report (中文)](docs/ACCEPTANCE-zh.md)
 
-A complete SVG illustration and animation studio: **pure-Python backend, a native
-Rust rasterizer, and a fully rewritten modular front-end**.
+Draw vectors, tune keyframes and export stills or motion locally. The browser uses native ES modules and Canvas 2D. The core Python service uses the standard library. No frontend build, account, or cloud service required.
 
-Draw vector artwork, animate it on a keyframe timeline, then export
-**PNG / JPG / BMP / WebP / GIF / MP4 / WebM / SVG**.
+![Beacon at frame 31: two tern poses share an exposure sheet](docs/film-workbench.png)
 
-```
-┌──────────────── front-end (dependency-free ES modules) ────────────────┐
-│  canvas editing  ·  keyframe timeline  ·  layers  ·  export            │
-└────────────────────────────────┬───────────────────────────────────────┘
-                                 │  HTTP /api (sync stills, async jobs, SSE progress)
-┌────────────────────────────────┴───────────────────────────────────────┐
-│  Python orchestration: SVG parsing · SMIL baking · geometry · encoding │
-└────────────────────────────────┬───────────────────────────────────────┘
-                                 │  compact binary paint-command stream (C ABI)
-┌────────────────────────────────┴───────────────────────────────────────┐
-│  Rust raster core: scanline fill · gradients · blending · GIF encoder  │
-└────────────────────────────────────────────────────────────────────────┘
+## Start
+
+Extract the source archive, then run at the repository root:
+
+```sh
+python3 backend/svgen.py serve --host 127.0.0.1 --port 8090
 ```
 
----
+Open [http://127.0.0.1:8090](http://127.0.0.1:8090). Stop with `Ctrl+C`. Use the server rather than double-clicking the HTML file. Keep it on loopback.
 
-## Quick start
+- First launch opens [Eclipse orbit](examples/Eclipse.svgen.json), an editable 1280 × 720, 30 fps, three-second project. Tap Space to play, or examine the Moon tracks in Layers. The project menu reopens the example on request. [Animated SVG sample](examples/Eclipse.svg).
+- Start blank with New in the top bar. `Ctrl+O` opens a project or creates a project using the SVG artboard. `Ctrl+Shift+O` adds SVG to the current composition. Drop files or paste SVG. Replacements can be cancelled; download a project copy if auto-save fails.
+- Press `R`, drag a rectangle or hit `Enter` to centre a default shape, then `V` to select. Drag to marquee, `Shift` to extend. Drag a corner to scale or the top handle to rotate. Scrub numeric labels or type exact values. Right-click or long-press for the context menu; `Esc` cancels a gesture.
+- Hold Space and drag or use the middle button to pan. Pinch to zoom and pan. Drag the desktop dock edge or timeline divider to resize, then use Reset workspace in the project menu to restore defaults. Collapse the dock on tablets; use bottom navigation on phones. Expand Tools in narrow timelines.
 
-```bash
-cd backend
-python svgen.py serve --open      # opens http://localhost:8090
-```
+## R3 · Animation and rendering (source, unreleased)
 
-The backend also works completely standalone:
+Try `Shift+T` → [Beacon](examples/Beacon.svgen.json). Watch the tern alternate between two drawings. `Shift+F` toggles the exposure sheet and the original property tracks. `Shift+W` opens 15 tween and frame-span operations. `Shift+O` sets onion skins. `F8` manages linked graphic symbols.
 
-```bash
-python svgen.py info                             # platform and tool detection
-python svgen.py engines                          # render chain and formats
-python svgen.py validate art.svg                 # validate + animation timeline
-python svgen.py render art.svg -f png -o out.png
-python svgen.py render art.svg -f mp4 --duration 2 --fps 30 -o out.mp4
-python svgen.py render art.svg -f gif --width 640 --height 360 -o out.gif
-cat art.svg | python svgen.py render - -f webp -o out.webp
-python svgen.py build-rs                         # compile the native engine (needs cargo)
-```
+- [Learn with the sample](docs/FILM.md#english) · [Animated SVG](examples/Beacon.svg) · [Measured results and caveats (中文)](docs/R3-ACCEPTANCE-zh.md)
+- Choose explicit Rust or Python raster for 1–4× sampling per axis (up to 3× at UHD). Run `python3 backend/svgen.py build-rs` again for an older native installation. The standard library path is build-free.
+- Old projects still load. Save separately once you use symbols, blank exposures or animated dash offsets: older versions can discard new fields on save.
 
-## Requirements
+## Second workbench upgrade (source, unreleased)
 
-| Component | Needed? | Notes |
-| --- | --- | --- |
-| **Python 3.9+** | required | core rendering has no third-party dependencies |
-| **cargo** | optional | one-time build of the native engine; falls back automatically |
-| **ffmpeg** | optional | only for `mp4` / `webm` (`gif` does not need it) |
-| **Chrome / Edge / Firefox** | optional | maximum fidelity (real fonts, CJK text, full SVG) |
-| **Pillow** | optional | `jpg` / `webp` stills and test assertions |
+**Design** opens the live navigator and searchable asset shelf. Drag a shape onto the canvas or use Insert on a phone. Switch to **Animation** for keyframes, or **Focus** for an unobstructed canvas. Ctrl+K finds commands, shapes and layers in English or Chinese. Shift+K binds the 1–9 keys to favourites.
 
-`python svgen.py info` reports exactly what this machine can do.
+- **Build:** 40 parametric shapes (Shift+S), six new editable templates alongside Eclipse (Shift+T), saved parts (Shift+U), grid/radial/step repeats, rulers/guides, compound holes, contour separation and whole-selection reflection.
+- **Style:** 16 palettes (Shift+C), independent style copy/paste, and a document-ink finder (Shift+I) that also matches gradient stops. Compare before applying.
+- **Animate:** 15 editable motion presets (Shift+M), including follow-path baking, stagger, retiming, continuous-curve reversal, timeline cues (M) and a session history browser (Shift+H).
+- **Deliver:** selection SVG / transparent PNG, browser-local sprite sheets + JSON (Shift+E) and the original full export pipeline. No new runtime dependency. Old project migration and schema v3 are retained.
 
----
+Try [Solstice, an editable six-layer project](examples/Solstice.svgen.json) or view [the animated SVG](examples/Solstice.svg). For procedures, compatibility notes and limits see the [workbench guide](docs/WORKBENCH.md#english). The existing [animation view](docs/studio-preview.png) remains available.
 
-## Front-end (rewritten from scratch)
+## Artwork and timing
 
-ES modules, no framework, no build step, no third-party code. Eight global
-scripts became 33 modules with a single clear responsibility each.
+1. **Paint.** Select a layer, then Inspector → Vector editing. Choose Fill or Stroke, then Linear, Radial or Solid. Click the ramp to add a stop; drag it or type its position and opacity. Adjust endpoints, centre and radius on the canvas. Each duplicate owns its paint servers. Imported gradients use object-local coordinates and a gradient transform.
+2. **Paths.** Select a path and edit nodes. Insert, remove and drag anchors, move handles, change a smooth point to a corner, or toggle a contour closed. Cubics are subdivided on the curve, not repeatedly converted to polylines. Imported arcs are approximated with curves.
+3. **Layers.** Filter, double-click to rename, toggle visibility or lock, and drag to reorder. Group a selection; `Ctrl`/`Cmd` click a member for inner selection. Flat logical groups retain world coordinates, tracks and stacking order. Ungroup before nesting. A locked member prevents ungrouping. Distribute three or more editable layers at equal edge gaps. Smart guides, grid snapping and time snapping are separate.
+4. **Tracks.** Pick a property and add keys with different values at two times. Animate X, Y, rotation, X/Y scale, opacity and stroke width. Expand tracks, scroll, and change the time scale with +/- or `Ctrl`+wheel. Marquee or `Shift`-select across tracks. Dragging previews collisions; only a key at the same destination on that property is replaced on release. Crossed keys survive; cancelling leaves all tracks intact.
+5. **Timing.** With the timeline focused, `←/→` step one frame and `Shift+←/→` move selected keys. `Ctrl+C/V` copies keys on the original tracks relative to the playhead. `Delete` removes selected keys. The curve editor names the affected segment. Drag two handles, edit four numbers, pick a preset or reset. Set a work area for looping and export. Project files retain curves. Animated SVG samples the motion; hold transitions include a sample just before the step.
 
-```
-frontend/
-├── index.html
-├── css/
-│   ├── tokens.css        design tokens: colour / type / space / motion / themes
-│   ├── base.css          reset, typography, focus rings, scrollbars, a11y
-│   ├── components.css    buttons, fields, sliders, swatches, menus, modals, toasts
-│   ├── layout.css        app shell grid: topbar / rail / stage / dock / timeline
-│   ├── panels.css        inspector, layers, export, about
-│   └── timeline.css      transport, ruler, tracks, keyframes
-└── js/
-    ├── main.js           entry: assembles the shell, installs the key map
-    ├── core/             —— engine, no DOM knowledge
-    │   ├── scene.js        document model, selection, mutations, snapshots
-    │   ├── history.js      undo/redo (snapshot based, merges continuous edits)
-    │   ├── elements.js     element types, geometry, bounds, hit testing, paths
-    │   ├── anim.js         keyframes, easing (cubic-bezier solver), sampling
-    │   ├── transform.js    2-D affine helpers
-    │   ├── render.js       canvas renderer (checkerboard, onion skin, handles)
-    │   ├── svg-export.js   scene → SVG (SMIL, sampled to the backend contract)
-    │   ├── svg-import.js   SVG → scene (transforms, styles, `<use>`)
-    │   ├── svg-path.js     path parsing (M/L/H/V/C/S/Q/T/A/Z, arc expansion)
-    │   ├── color.js        colour parsing and conversion
-    │   ├── util.js         shared helpers
-    │   └── emitter.js      tiny event emitter
-    ├── ui/               —— panels and shell
-    │   ├── app.js          the app object: document, history, playback, files, backend
-    │   ├── stage.js        viewport, zoom, pan, render loop
-    │   ├── dock.js         right-hand panel host
-    │   ├── inspector.js    shape / transform / appearance / text / animation / arrange
-    │   ├── layers.js       layer list (drag reorder, visibility, lock, rename)
-    │   ├── exportpane.js   export (format, engine, progress, cancel)
-    │   ├── infopane.js     about, backend status, font notice, shortcuts
-    │   ├── timeline.js     transport, per-property tracks, keyframes, playhead
-    │   ├── rail.js         left tool rail and paint swatches
-    │   ├── topbar.js       document bar
-    │   ├── controls.js     reusable controls (scrub fields, sliders, swatches…)
-    │   ├── icons.js        inline SVG icon set (24×24, no emoji)
-    │   └── shell.js        toasts, modals, menus, tooltips, theme
-    ├── tools/index.js    interaction: select, transform, draw, curve, eyedropper
-    ├── net/api.js        backend client (job queue + SSE + reconnect)
-    └── i18n/index.js     Chinese + English (Chinese by default)
-```
+## Save and recover
 
-### Design language
+- `Ctrl+S` downloads a project. Save as creates an independent project. Click the save indicator or Recent & recovery to inspect drafts, recover the previous revision, retry a failed save, or clear entries. Switching cancels pending saves. An intervening write from another tab causes a fork rather than silent replacement.
+- Schema **v3** reads older projects and `svgen.scene.v2`. Migration keeps the old slot. An intentionally empty composition stays empty. Corrupt, invalid or future projects do not replace the open document. Older Studio versions do not understand new gradient, group and curve data; keep the original.
+- Drafts belong to this browser profile and origin. `localhost` and `127.0.0.1` differ. One prior revision is retained when space permits. Browser cleanup, private browsing and storage quotas affect recovery. Download regular backups. Local undo history lasts for the session, up to 240 steps or about 48 MiB, always retaining at least the latest step.
 
-- **One accent**: lime `#cbff4d`, reserved for state and primary actions
-- **Neutral graphite** surfaces so the artwork, not the chrome, is the subject
-- **Hand-drawn line icons** on a 24×24 grid — no emoji, no icon font
-- **Hairline separators** instead of heavy shadows; elevation only on overlays
-- **Restrained motion**: 90–240 ms, fully disabled under `prefers-reduced-motion`
-- **Dark and light themes**, token-driven, one click apart
-- Proper `:focus-visible` rings and keyboard reachability throughout
+## Export
 
-### Features
+Choose presets or size, aspect lock, background and engine in Export. Stills use the playhead unless First frame is selected. Animations support the full duration, work area or custom in/out times. Changing output dimensions does not resize the artboard. A mismatched aspect ratio centres the artwork without stretching. The job shelf shows requested versus actual engines, progress, cancellation, retry and download.
 
-**Drawing** — select / pan / eyedropper, freehand, curve (click-by-click), text,
-rectangle, rounded rectangle, ellipse, line, arrow, polygon, star; `Shift`
-constrains, `Alt` draws from the centre, grid snapping.
-
-**Editing** — multi-select, marquee, drag-to-reorder, copy/paste, duplicate,
-align (6 ways), flip, z-order, undo/redo with automatic coalescing, arrow-key
-nudging.
-
-**Transform handles** — eight resize handles plus a rotate handle. Resizing a
-*rotated* shape keeps the opposite corner pinned: the maths runs in the
-element's own unrotated, unscaled space.
-
-**Layers** — drag to restack, show/hide, lock, double-click to rename, keyframe
-counts, context menu.
-
-**Timeline** — transport, ruler with frame and second ticks, collapsible
-per-property tracks, colour-coded keyframe diamonds, drag to retime,
-right-click for easing/delete, scrub, onion skin, loop, snap to frames.
-
-**Export** — `SVG / PNG / JPG / WebP / BMP / GIF / MP4 / WebM`, canvas size and
-presets, background colour or transparency, duration / fps / quality, engine
-choice, live capability readout, and **real progress with a cancel button**
-(video renders run as backend jobs).
-
-**Input capture** — the studio takes the mouse and keyboard back from the
-browser: the canvas, layers, timeline and text fields each have **their own
-right-click menu** (delete, copy, paste, reorder, align…), `Ctrl+P` / `Ctrl+F` /
-`Ctrl+S` / `F3` are intercepted, `Ctrl+wheel` belongs to the canvas, middle-drag
-pans, and dropping a file imports it instead of navigating away.
-
-**Brush & canvas** — the brush panel controls size, opacity, smoothing and a
-stabiliser, with a footprint ring under the cursor; the pen **stays active
-between strokes**; and the inspector's empty state is the canvas itself, with
-one-click fill (`Shift+B`) or back to transparent.
-
-**Colour as a language** — a property has the same colour in the inspector, on
-its timeline track and on its keyframes; layer rows and timeline rows carry the
-artwork's own colour; and the tool rail groups are colour-banded (select =
-neutral, draw = cyan, shapes = amber, paint = lime). Nothing has to be
-memorised.
-
-**Project files** — save/open `.svgen.json`, drag-and-drop import, browser
-autosave, SVG import.
-
-**i18n** — Chinese (default) and English, one click in the top bar, remembered.
-
-### Keyboard
-
-| Key | Action | Key | Action |
-| --- | --- | --- | --- |
-| `V` | Select | `R` / `U` | Rectangle / rounded |
-| `P` | Freehand | `O` | Ellipse |
-| `B` | Curve | `L` / `A` | Line / arrow |
-| `T` | Text | `G` / `S` | Polygon / star |
-| `H` | Pan | `I` | Eyedropper |
-| `Space` | Play / pause | `K` | Keyframe at the playhead |
-| `[` / `]` | Previous / next keyframe | `Home` / `End` | Start / end |
-| `Ctrl+Z` | Undo | `Ctrl+Shift+Z` | Redo |
-| `Ctrl+D` | Duplicate | `Delete` | Delete |
-| `Ctrl+A` | Select all | `Ctrl+C/V` | Copy / paste |
-| `Ctrl+S` | Save project | `Ctrl+O` | Open project |
-| `Shift+1` | Fit to window | `Ctrl+0` | Actual size |
-| `Ctrl+'` | Grid | `Ctrl+Shift+O` | Onion skin |
-| `?` / `F1` | About & shortcuts | `Esc` | Cancel the current gesture |
-
-Mouse: middle-drag or hold `Space` to pan · `Ctrl+wheel` zooms at the cursor ·
-drag on empty canvas to marquee · `Shift+click` adds to the selection.
-
----
-
-## Backend
-
-### Render chain
-
-Tried in order, falling through on failure:
-
-1. **Headless browser** (Chrome / Edge / Firefox) — maximum fidelity: real
-   fonts, CJK, the full SVG feature set
-2. **Native Rust engine** — no browser needed; geometry, transforms and gradient
-   resolution are shared with the Python reference
-3. **Pure-Python rasterizer** — zero-dependency fallback, always available
-
-### CLI
-
-| Command | Description |
+| Format | Behaviour and dependencies |
 | --- | --- |
-| `svgen info` | OS, architecture, filesystem mode, tool availability |
-| `svgen engines` | render chain, available formats, engine paths |
-| `svgen validate <file.svg>` | parse and report the SMIL timeline |
-| `svgen render <file.svg> [-f FORMAT]` | render to `png/jpg/bmp/webp/gif/mp4/webm`; `-` is stdin |
-| `svgen serve [--port] [--host] [--static] [--open]` | HTTP API + front-end |
-| `svgen logs on\|off` | persist the logging preference |
-| `svgen build-rs [--debug]` | compile the native Rust engine |
+| SVG | Static or animated SMIL, written in the browser. Other devices need matching fonts. |
+| PNG | Alpha supported. Local PNG snapshots and SVG saves remain available if an already loaded editor loses its server. |
+| PNG sequence | Choose PNG → frame dropdown → PNG sequence · ZIP. Sequential `frame-000001.png` files plus `sequence.json` with dimensions, frame count and rate. No Pillow or FFmpeg required. Archive limit 128 MiB. |
+| BMP / JPG / WebP | BMP is built in; JPG and WebP require Pillow. The export panel defaults transparent backgrounds to white for BMP/JPG. |
+| GIF | Python or optional Rust, binary transparency. At most 50 fps, with delays allocated cumulatively in centiseconds. Players may impose a different minimum delay. |
+| MP4 / WebM | FFmpeg with libx264 / libvpx-vp9. Silent, no alpha, dimensions rounded up to even pixels. A smaller CRF gives higher quality. |
 
-Render options: `--width`, `--height`, `--duration`, `--fps`, `--background`,
-`--engine auto|chrome|firefox|rust|raster`, `--quality`, `-o/--output`.
+**Requirements.** Python 3.9+ and a modern browser. Starting Studio does not require Rust, Node, npm or Pillow. Optional: install Pillow in a venv with `python3 -m pip install Pillow`; install FFmpeg, Chrome/Chromium or Firefox on your OS; run `python3 backend/svgen.py build-rs` with Rust 1.88+ and Cargo. No runtime downloads. Rebuild old native libraries for paint protocol v3.
 
-### HTTP API
+Auto prefers a browser for stills; supported geometry-only animation can take the Rust fast path. Missing explicit engines fail visibly. Native and Python rasterizers are not full browsers: built-in ASCII is bitmap text. For non-ASCII use a browser engine with the bundled fonts, or local PNG / SVG. Firefox screenshots flatten to white. Choose Chrome or local PNG for alpha. SVG **import** targets editable base geometry, not external SMIL tracks. External styles, images, patterns, masks, filters, clipping and independent radial focal points may not transfer. Check import warnings and artwork; save projects for editable round-trips.
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/api/health` | liveness (the front-end polls this) |
-| GET | `/api/info` | platform, capabilities, engine chain, limits |
-| GET | `/api/engines` | engine report |
-| GET/POST | `/api/logs` | read / toggle logging |
-| POST | `/api/validate` | validate SVG, return the timeline and warnings |
-| POST | `/api/render` | synchronous render, returns bytes |
-| POST | `/api/export` | synchronous render with a download filename |
-| POST | `/api/jobs` | **asynchronous render** → `{id}` |
-| GET | `/api/jobs` | recent jobs |
-| GET | `/api/jobs/<id>` | job status and progress |
-| GET | `/api/jobs/<id>/events` | **Server-Sent Events progress stream** |
-| GET | `/api/jobs/<id>/result` | fetch the finished bytes |
-| DELETE | `/api/jobs/<id>` | cancel |
-| GET | `/` | the studio |
+**Limits.** 32 MiB project input and HTTP request limit, up to 20,000 layers and 400,000 geometry points. Artboard sides up to 20,000. Render sides 1–8192 pixels, ≤24 Mi pixels total, ≤600 seconds, ≤120 fps. Reduce size, shorten the range or split long sequences. The service is same-origin by default; `SVGEN_ALLOWED_ORIGIN` adds one trusted origin. There is no authentication; do not expose it publicly.
 
-`POST /api/jobs` body:
-`{ svg, format, width, height, duration, fps, background, engine, quality, name }`
+## CLI and HTTP
 
-```bash
-# synchronous still
-curl -X POST http://localhost:8090/api/export \
-  -H 'Content-Type: application/json' \
-  -d '{"svg":"<svg xmlns=...>...</svg>","format":"png","width":800,"height":600,"name":"art"}' \
-  -o art.png
-
-# asynchronous video with progress
-ID=$(curl -s -X POST http://localhost:8090/api/jobs \
-  -H 'Content-Type: application/json' \
-  -d @job.json | python -c "import sys,json;print(json.load(sys.stdin)['job']['id'])")
-curl -N http://localhost:8090/api/jobs/$ID/events
-curl -o out.mp4 http://localhost:8090/api/jobs/$ID/result
+```sh
+python3 backend/svgen.py info
+python3 backend/svgen.py engines
+python3 backend/svgen.py validate examples/Eclipse.svg
+python3 backend/svgen.py render examples/Eclipse.svg --engine raster --width 384 --height 216 -f png -o eclipse.png
+python3 backend/svgen.py render examples/Eclipse.svg -f zip --duration 1 --fps 12 --width 384 --height 216 -o frames.zip
+python3 backend/svgen.py render --help
 ```
 
-### How animation becomes video
+`render` accepts a file or `-` (stdin). Choose `--engine auto|chrome|firefox|rust|raster`. Toggle logs with `logs on/off`. The JSON API exposes `GET /api/health`, `/api/info`, `/api/engines` and `GET/POST /api/logs`. `POST /api/validate` checks SVG. `POST /api/render` and `/api/export` return synchronous bytes; the latter adds a filename. Async example:
 
-1. The front-end stores shapes plus keyframes (`x, y, rotation, scaleX,
-   scaleY, opacity, strokeWidth`).
-2. Export serializes them as SVG: one `<g>` per transform component, one
-   `<animateTransform>` per component, each naming its target through
-   `data-svgen-parent`.
-3. **Interpolation happens in the front-end**: the timeline is sampled uniformly
-   at the export frame rate and the real easing curves are baked into the
-   `values` lists. Chrome, Firefox, Rust and Python therefore see the identical
-   motion — none of them has to understand `keySplines`.
-4. The backend **bakes** each frame: sample every animation, write the value
-   onto its target, strip the `<animate>` nodes, and hand a static SVG to the
-   rasterizer.
-5. Frames are rasterized and streamed into ffmpeg (`mp4` / `webm`) or the GIF
-   encoder.
-
----
-
-## Tests
-
-```bash
-cd backend
-python tests/test_pipeline.py          # 34 backend checks (baking, engines, formats, edges, regressions)
-python tests/test_pipeline.py --fast   # skips the slower video renders
-python tests/test_studio_ui.py         # real browser end-to-end (needs playwright + a running server)
-
-node frontend/tests/units.mjs          # 38 pure-function unit checks (no browser)
+```sh
+BASE=http://127.0.0.1:8090
+ID=$(python3 -c 'import json;print(json.dumps({"svg":open("examples/Eclipse.svg",encoding="utf8").read(),"format":"gif","engine":"raster","width":160,"height":90,"duration":1,"fps":8}))' |
+  curl -fsS -H 'Content-Type: application/json' --data-binary @- "$BASE/api/jobs" |
+  python3 -c 'import sys,json;print(json.load(sys.stdin)["job"]["id"])')
+curl -fsSN "$BASE/api/jobs/$ID/events"
+curl -fsS "$BASE/api/jobs/$ID/result" -o eclipse.gif
 ```
 
-Three layers, and each one has caught something the others could not:
+`GET /api/jobs` lists jobs, `GET /api/jobs/<id>?summary=1` returns compact progress, `DELETE /api/jobs/<id>` cancels. The client falls back to polling if SSE stalls. Retry failed or cancelled jobs by resubmitting `job.request` from job details. Downloads require a completed result. Up to four workers and 64 live jobs share 128 MiB of SVG request storage and 512 MiB of retained results. Terminal jobs expire within 30 minutes or sooner under pressure. The tab persists only job IDs; refresh restores jobs still retained in the running server. Server shutdown clears them.
 
-- **Units** (`frontend/tests/units.mjs`) run in milliseconds and name the exact
-  function. Resize geometry, the bezier solver, path parsing and colour
-  conversion are proved here.
-- **End-to-end** (`test_studio_ui.py`) drives **real mouse events**: draw,
-  keyframe, drag a resize handle, click Copy/Duplicate/Delete in the context
-  menu, export PNG/GIF/SVG. It asserts on **canvas pixels** and on **zero
-  browser-console errors**.
-- **Backend** (`test_pipeline.py`) covers baking, engine agreement, formats and
-  input validation.
+## Keyboard
 
-Three real lessons, each now a regression test: counting elements instead of
-pixels hides a stroke drawn thirty thousand units off-canvas; `element.click()`
-instead of a real mouse hides a stray listener that dismisses a menu before
-mouseup; hand-built test data instead of the real constructor hides a gesture
-record missing a field.
+Generated from the [shortcut registry](frontend/js/core/shortcuts.js). Browsers may reserve combinations; use the matching menus or panel controls. Other bindings: `Ctrl+Y` redo, `Backspace` delete, `F1` help, `F3` find layers. Text fields, IMEs and dialogs receive input first. Use `Cmd` instead of `Ctrl` for supported combinations.
 
-Regressions covered: SMIL frames actually differ, `fill="remove"` restores the
-base value, a finite `repeatCount` loops, opacity fades instead of cutting, an
-opaque background no longer erases the drawing, `stroke-dasharray` no longer
-hangs, Rust and Python agree pixel-for-pixel on antialiased edges, an oversized
-canvas returns an error instead of aborting the process, and NaN coordinates no
-longer kill the engine.
+<!-- shortcuts:start -->
 
----
+### Creation tools
+
+Key | Action | Key | Action
+--- | --- | --- | ---
+`Ctrl+K` | Quick actions | `Shift+K` | Number shortcuts
+`Shift+S` | Shape library | `Shift+T` | Project templates
+`Shift+C` | Colour ramps | `Shift+I` | Replace document ink
+`Shift+U` | My parts | `Shift+D` | Repeat selection
+`Shift+R` | Rulers & guides | `Shift+F` | Exposure sheet
+`Shift+W` | Tween & span | `Shift+O` | Onion skin & motion path
+`F8` | Graphic symbols | `F5` | Insert frame
+`Shift+F5` | Remove frame | `F6` | Insert pose key
+`Shift+F6` | Clear exposure | `F7` | Insert blank key
+`Shift+M` | Motion studio | `M` | Timeline cues
+`Shift+H` | Edit history | `Shift+E` | Storyboard & sprite sheet
+`Ctrl+Alt+C` | Copy layer style | `Ctrl+Alt+V` | Paste layer style
+`Ctrl+Shift+E` | Export selection SVG |  |
+
+### Tools
+
+Key | Action | Key | Action
+--- | --- | --- | ---
+`V` | Select | `H` | Pan
+`I` | Pick colour | `P` | Freehand
+`B` | Curve | `T` | Text
+`R` | Rectangle | `U` | Rounded rectangle
+`O` | Ellipse | `L` | Line
+`A` | Arrow | `G` | Polygon
+`S` | Star | `Enter` | Place shape or text at centre
+`X` | Swap fill and stroke | `Shift+B` | Fill the canvas
+
+### Editing
+
+Key | Action | Key | Action
+--- | --- | --- | ---
+`Ctrl+P` | Project & view menu | `Ctrl+F` | Find layers
+`Ctrl+N` | New | `Ctrl+O` | Open project or SVG…
+`Ctrl+Shift+O` | Import SVG… | `Ctrl+S` | Save project
+`Ctrl+Shift+S` | Save as… | `Ctrl+E` | Export
+`Ctrl+Z` | Undo | `Ctrl+Shift+Z` | Redo
+`Ctrl+C` | Copy | `Ctrl+V` | Paste
+`Ctrl+D` | Duplicate | `Ctrl+A` | Select all
+`Delete` | Delete | `Ctrl+G` | Group
+`Ctrl+Shift+G` | Ungroup |  |
+
+### Playback
+
+Key | Action | Key | Action
+--- | --- | --- | ---
+`Space` | Play | `Home` | Go to start
+`End` | Go to end | `[` | Previous keyframe
+`]` | Next keyframe | `,` | Previous frame
+`.` | Next frame | `K` | Add keyframe at the playhead
+`Ctrl+L` | Loop playback |  |
+
+### View
+
+Key | Action | Key | Action
+--- | --- | --- | ---
+`Shift+1` | Fit to window | `Shift+2` | Fit selection
+`Ctrl+0` | Actual size | `Ctrl++` | Zoom in
+`Ctrl+-` | Zoom out | `Ctrl+'` | Show grid
+`Alt+O` | Onion skin | `F` | Focus mode
+`?` | Keyboard shortcuts |  |
+
+<!-- shortcuts:end -->
+
+## Tests and measurements
+
+Both existing entry points now include the workbench regressions. To time selection lookup independently, run `node frontend/tests/bench-selection.mjs ../previous/Svgen .` with the earlier ZIP extracted outside this checkout. The Node script uses no browser or network; it verifies reverse selection order in each timed sample. The browser suite needs Chromium and Playwright; Pillow and FFmpeg/ffprobe enable additional pixel and video checks. See [the R2 report](docs/R2-ACCEPTANCE-zh.md).
+
+```sh
+node frontend/tests/units.mjs
+python3 backend/tests/test_pipeline.py --fast
+cargo test --locked --manifest-path backend/rust/svgen_rs/Cargo.toml
+python3 backend/svgen.py build-rs
+python3 backend/tests/test_pipeline.py
+
+# 1
+python3 backend/svgen.py serve --host 127.0.0.1 --port 8090
+# 2
+SVGEN_URL=http://127.0.0.1:8090 python3 backend/tests/test_studio_ui.py
+python3 backend/tests/bench_studio.py samples.json
+python3 backend/tests/bench_stream.py > memory.json
+node frontend/tests/shortcuts.mjs --write
+```
+
+The browser suite needs Python Playwright, its Chromium browser and Pillow. Full media checks also need FFmpeg, ffprobe, Chrome/Chromium and the compiled Rust library. Measurement scripts use Linux `resource`. Read the [verification notes](docs/ACCEPTANCE-zh.md) for conditions and caveats.
 
 ## HarmonyOS Sans font compliance
 
@@ -336,35 +218,6 @@ frontend/fonts/Huawei_HarmonyOS_Sans_License.txt  (identical to the official Agr
 *HarmonyOS is a trademark of Huawei Device Co., Ltd.*
 
 ---
-
-## Performance
-
-The native engine takes the real hot loops: scanline polygon filling, gradient
-sampling, alpha blending, supersample downsampling, and the animated-GIF encoder
-(median-cut quantization + LZW).
-
-| Workload | pure Python | Rust engine | speedup |
-| --- | --- | --- | --- |
-| Still PNG 800×600 (gradient + 30 circles + path) | 3.94 s | 0.047 s | **83×** |
-| Video 24 fps × 1 s @ 640×360 | 54.91 s | 0.752 s | **73×** |
-| Animated GIF 320×240 × 12 frames | unusable | 0.023 s | **>18 000×** |
-
-Geometry extraction and SMIL baking measure at ~10 ms / ~5 ms per frame —
-negligible — so they stay in Python.
-
----
-
-## Known limitations
-
-- The built-in Python and Rust rasterizers draw text with a 7×7 bitmap font:
-  ASCII works, **CJK comes out blank**. Use the browser engine when you need
-  Chinese text (the default `auto` prefers it when installed).
-- Those two engines also do not support cross-subpath holes (even-odd),
-  `clip-path`, `mask` or `<image>`.
-- Gradients are approximated by the midpoint of their end stops on import —
-  the front-end model currently stores solid fills only.
-- Dashed strokes on paths are measured in buffer space, so they render at
-  roughly `1/SUPERSAMPLE` of their nominal length.
 
 ## License
 

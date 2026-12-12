@@ -9,20 +9,25 @@ downsampling) into native code.
 
 import math
 import struct
-import xml.etree.ElementTree as ET
+from copy import copy
 
 from . import raster
 from .escape import parse_color, parse_float_list, strip_units
+from .framecache import PAINT_BYTES, check_surface, source_root
 
 MAGIC = 0x53564752
-VERSION = 1
+VERSION = 3
+OP_OPEN = 4
+OP_CLOSE = 5
 OP_FILL_POLY = 1
 OP_FILL_RECT = 2
+OP_FILL_PATH = 3
 
 # paint modes
 P_FLAT = 0
 P_LINEAR = 1
 P_RADIAL = 2
+P_ELLIPSE = 3
 
 SPREAD = {"pad": 0, "reflect": 1, "repeat": 2}
 
@@ -31,28 +36,19 @@ def _xf(m, x, y):
     return (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f)
 
 
-def _attr(el, name, default=None):
-    v = el.get(name)
-    if v is None and el.get("style"):
-        for part in el.get("style").split(";"):
-            if ":" in part:
-                k, val = part.split(":", 1)
-                if k.strip() == name:
-                    return val.strip()
-    return default if v is None else v
+_attr = raster._attr
+
+
+def _opacity(value):
+    if value is None:
+        return 1.0
+    scale = 0.01 if value.strip().endswith("%") else 1.0
+    return max(0.0, min(1.0, scale * strip_units(value)))
 
 
 def _num(el, name, default):
     v = _attr(el, name)
     return strip_units(v) if v is not None else default
-
-
-def _visible(el):
-    if _attr(el, "display") == "none":
-        return False
-    if _attr(el, "visibility") in ("hidden", "collapse"):
-        return False
-    return True
 
 
 # --------------------------------------------------------------------------
@@ -63,8 +59,10 @@ def _visible(el):
 def _shape_paint(el, kind, bbox, mat, grads, op_mul):
     """Return (painter_spec, alpha_multiplier) for fill/stroke of a shape."""
     color_attr = _attr(el, kind, "black")
+    if color_attr and color_attr.lower() == "currentcolor":
+        color_attr = _attr(el, "color", "black")
     op_attr = _attr(el, kind + "-opacity")
-    op = 1.0 if op_attr is None else max(0.0, min(1.0, strip_units(op_attr)))
+    op = _opacity(op_attr)
     if color_attr in (None, "none", ""):
         return None, 0.0
     if color_attr.startswith("url("):
@@ -89,7 +87,7 @@ def _segment_quad(p0, p1, half):
             (p1[0] - nx, p1[1] - ny), (p1[0] + nx, p1[1] + ny)]
 
 
-def _stroke_solid_polys(pts, half, linecap, linejoin, closed):
+def _stroke_solid_polys(pts, half, linecap, linejoin, closed, miter=4):
     polys = []
     for i in range(len(pts) - 1):
         q = _segment_quad(pts[i], pts[i + 1], half)
@@ -99,51 +97,77 @@ def _stroke_solid_polys(pts, half, linecap, linejoin, closed):
         q = _segment_quad(pts[-1], pts[0], half)
         if q:
             polys.append(q)
-    if linecap == "round" or linejoin == "round":
-        for p in pts:
-            polys.append(raster._circle_poly(p[0], p[1], half, 20))
-    if closed and linejoin == "round":
-        polys.append(raster._circle_poly(pts[0][0], pts[0][1], half, 20))
+    # All envelope contours have positive winding, so overlaps in a
+    # semi-transparent join are painted once, not once per segment.
+    if not closed:
+        for p, q in ((pts[0], pts[1]), (pts[-1], pts[-2])):
+            if linecap == "round":
+                polys.append(raster._circle_poly(*p, half, 20))
+            elif linecap == "square" and p != q:
+                factor = half/math.dist(p, q)
+                polys.append(_segment_quad(p, (p[0]+(p[0]-q[0])*factor,
+                                               p[1]+(p[1]-q[1])*factor), half))
+    for i in range(0 if closed else 1, len(pts) - 1):
+        p, q, r = pts[i-1 if i else -2], pts[i], pts[i+1]
+        if linejoin == "round":
+            polys.append(raster._circle_poly(*q, half, 16))
+            continue
+        if p == q or q == r:
+            continue
+        ux, uy = (q[0]-p[0])/math.dist(p,q), (q[1]-p[1])/math.dist(p,q)
+        vx, vy = (r[0]-q[0])/math.dist(q,r), (r[1]-q[1])/math.dist(q,r)
+        cross = ux*vy - uy*vx
+        if abs(cross) < 1e-9:
+            continue
+        sign = half if cross > 0 else -half
+        a, b = (uy*sign, -ux*sign), (vy*sign, -vx*sign)
+        den = 1 + ux*vx + uy*vy
+        corner = [q, (q[0]+a[0], q[1]+a[1])]
+        if linejoin == "miter" and den >= 2 / (max(1, miter)**2):
+            corner.append((q[0]+(a[0]+b[0])/den, q[1]+(a[1]+b[1])/den))
+        corner.append((q[0]+b[0], q[1]+b[1]))
+        polys.append(corner if cross > 0 else list(reversed(corner)))
     return polys
 
 
-def _stroke_polys(pts, width, linecap, linejoin, closed, dasharray):
+def _stroke_polys(pts, width, linecap, linejoin, closed, dasharray, offset=0.0, miter=4):
     """Return list of polygons covering the stroke (buffer space)."""
     if width <= 0 or len(pts) < 2:
         return []
     half = width / 2.0
-    if dasharray and dasharray not in ("none",):
-        return _stroke_dashed_polys(pts, half, dasharray)
-    return _stroke_solid_polys(pts, half, linecap, linejoin, closed)
+    if closed and pts[-1] != pts[0]:
+        pts = pts + [pts[0]]
+    if dasharray and dasharray != "none" and _dash_pattern(dasharray):
+        return _stroke_dashed_polys(pts, half, dasharray, linecap, linejoin, offset, miter)
+    return _stroke_solid_polys(pts, half, linecap, linejoin, closed, miter)
 
 
 def _dash_pattern(dasharray):
-    """Normalise a dash pattern: positives only, even length, non-zero total."""
-    pattern = [p for p in parse_float_list(dasharray or "") if p > 0]
-    if not pattern:
+    """Keep zeros: deleting a zero shifts every subsequent on/off interval."""
+    pattern = parse_float_list(dasharray or "")
+    if not pattern or not all(math.isfinite(x) and x >= 0 for x in pattern):
         return None
     if len(pattern) % 2:
-        # An odd count repeats implicitly (SVG spec).
-        pattern = pattern * 2
+        pattern *= 2
     return pattern if sum(pattern) > 0 else None
 
 
-def _stroke_dashed_polys(pts, half, dasharray):
-    """Buffer a dashed stroke by walking cumulative arc length.
-
-    The previous implementation reseated its baseline to the *remainder* of each
-    segment while still interpolating from the segment start, so the walker
-    oscillated between two points and `while seg > 0` never terminated — any
-    realistic `stroke-dasharray` hung the renderer on every engine.
-    """
+def _stroke_dashed_polys(pts, half, dasharray, cap, join, offset=0, miter=4):
+    """Walk local distances, including negative offsets and zero dot dashes."""
     pattern = _dash_pattern(dasharray)
     if not pattern:
         return []
 
     polys = []
     pi = 0
-    remaining = pattern[0]
-    on = True
+    phase = offset % sum(pattern)
+    # The modulo can round up to the divisor for a tiny negative offset.
+    while pi < len(pattern) and phase > 0 and phase >= pattern[pi]:
+        phase -= pattern[pi]
+        pi += 1
+    pi %= len(pattern)
+    remaining = max(0, pattern[pi] - phase)
+    on = not pi % 2
     run = [pts[0]]
     guard = 0
 
@@ -158,9 +182,9 @@ def _stroke_dashed_polys(pts, half, dasharray):
 
         while length - travelled > 1e-9:
             guard += 1
-            if guard > 1000000:  # belt and braces; the walk provably terminates
-                return polys
-            step = remaining if remaining < length - travelled else length - travelled
+            if guard > 100_000:
+                raise ValueError("Dash budget exceeded. Increase the dash length.")
+            step = min(length - travelled, remaining)
             travelled += step
             remaining -= step
             point = (ax + ux * travelled, ay + uy * travelled)
@@ -170,14 +194,21 @@ def _stroke_dashed_polys(pts, half, dasharray):
 
             if remaining <= 1e-9:
                 if on and len(run) > 1:
-                    polys.extend(_stroke_solid_polys(run, half, "round", "miter", False))
+                    if len(run) == 2 and run[0] == run[-1]:
+                        px, py = run[0]
+                        if cap == "round":
+                            polys.append(raster._circle_poly(px, py, half, 20))
+                        elif cap == "square":
+                            polys.append(_segment_quad((px-ux*half, py-uy*half), (px+ux*half, py+uy*half), half))
+                    else:
+                        polys.extend(_stroke_solid_polys(run, half, cap, join, False, miter))
                 pi = (pi + 1) % len(pattern)
                 remaining = pattern[pi]
                 on = not on
                 run = [point]
 
     if on and len(run) > 1:
-        polys.extend(_stroke_solid_polys(run, half, "round", "miter", False))
+        polys.extend(_stroke_solid_polys(run, half, cap, join, False, miter))
     return polys
 
 
@@ -201,8 +232,16 @@ class _Ops:
         self.ops = bytearray(struct.pack("<IIIIIBBBBI", MAGIC, VERSION, width, height, ss, *bg, 0))
         self.n_ops = 0
 
+    def open_layer(self):
+        self.ops.append(OP_OPEN)
+        self.n_ops += 1
+
+    def close_layer(self, opacity):
+        self.ops.extend((OP_CLOSE, round(255 * opacity)))
+        self.n_ops += 1
+
     def _paint(self, painter_spec, op_mul):
-        kind, params, spread, stops, alpha = painter_spec
+        kind, params, spread, stops, _ = painter_spec
         if kind == "flat":
             r, g, b, a = params
             a = int(min(255, a * op_mul))
@@ -212,6 +251,8 @@ class _Ops:
             out = bytearray(struct.pack("<BBfffff", P_LINEAR, SPREAD.get(spread, 0), ax, ay, dx, dy, len2))
             out += self._stops(stops, op_mul)
             return bytes(out)
+        if kind == "ellipse":
+            return struct.pack("<BB6f", P_ELLIPSE, SPREAD.get(spread, 0), *params) + self._stops(stops, op_mul)
         if kind == "radial":
             ax, ay, r = params
             out = bytearray(struct.pack("<BBfff", P_RADIAL, SPREAD.get(spread, 0), ax, ay, r))
@@ -224,6 +265,20 @@ class _Ops:
         for off, (r, g, b, a) in stops:
             out += struct.pack("<fBBBB", off, r, g, b, int(min(255, a * op_mul)))
         return bytes(out)
+
+    def fill_paths(self, paths, rule, painter_spec, op_mul):
+        contours = [pts for pts in paths if len(pts) >= 3]
+        if not contours:
+            return
+        if len(contours) == 1:
+            return self.fill_poly(contours[0], rule, painter_spec, op_mul)
+        self.ops += struct.pack("<BBI", OP_FILL_PATH, 0 if rule == "evenodd" else 1, len(contours))
+        for pts in contours:
+            self.ops += struct.pack("<I", len(pts))
+            for xy in pts:
+                self.ops += struct.pack("<ff", *xy)
+        self.ops += self._paint(painter_spec, op_mul)
+        self.n_ops += 1
 
     def fill_poly(self, pts, rule, painter_spec, op_mul):
         self.ops += struct.pack("<BBI", OP_FILL_POLY, 0 if rule == "evenodd" else 1, len(pts))
@@ -238,6 +293,8 @@ class _Ops:
         self.n_ops += 1
 
     def finalize(self):
+        if len(self.ops) > PAINT_BYTES:
+            raise ValueError("Native paint stream exceeds 128 MiB.")
         self.ops[24:28] = struct.pack("<I", self.n_ops)
         return bytes(self.ops)
 
@@ -249,15 +306,9 @@ def _flat_spec(color_str, alpha=1.0):
     return ("flat", c, None, None, alpha)
 
 
-def build_ops(svg_text, width=None, height=None, background=None):
-    """Return (width, height, op_bytes)."""
-    try:
-        root = ET.fromstring(svg_text)
-    except ET.ParseError as exc:
-        raise ValueError("Invalid SVG: %s" % exc)
-    if root.tag.rsplit("}", 1)[-1] != "svg":
-        raise ValueError("not an svg element")
-
+def build_ops(svg_text, width=None, height=None, background=None, *, ss=2, cache=None):
+    """Return (width, height, op_bytes). The XML input is read-only."""
+    root = source_root(svg_text)
     sw = _attr(root, "width")
     sh = _attr(root, "height")
     vb = root.get("viewBox")
@@ -274,45 +325,14 @@ def build_ops(svg_text, width=None, height=None, background=None):
     if width <= 0 or height <= 0:
         raise ValueError("bad size")
 
-    par = (root.get("preserveAspectRatio", "xMidYMid meet").strip())
-    parts = par.split()
-    align = parts[0] if parts else "xMidYMid"
-    slice_mode = ("slice" in par) or (len(parts) > 1 and parts[1] == "slice")
-
-    if vb_list:
-        vbx, vby, vbw, vbh = vb_list
-        if vbw <= 0 or vbh <= 0:
-            vbw, vbh = width, height
-        sx = width / vbw
-        sy = height / vbh
-        if align == "none":
-            base = raster.Mat(sx, 0, 0, sy, -vbx * sx, -vby * sy)
-        else:
-            # meet → fit inside (min); slice → cover (max). Slice used to be
-            # inverted, which cropped or letterboxed the wrong way.
-            s = max(sx, sy) if slice_mode else min(sx, sy)
-            ox = (width - vbw * s) / 2.0
-            oy = (height - vbh * s) / 2.0
-            if align.startswith("xMin"):
-                ox = 0.0
-            elif align.startswith("xMax"):
-                ox = width - vbw * s
-            if align.endswith("YMin"):
-                oy = 0.0
-            elif align.endswith("YMax"):
-                oy = height - vbh * s
-            base = raster.Mat(s, 0, 0, s, ox - vbx * s, oy - vby * s)
-    else:
-        base = raster.Mat(1, 0, 0, 1, 0, 0)
-
-    ss = raster.SUPERSAMPLE
+    base = raster.viewport_matrix(width, height, vb_list, root.get("preserveAspectRatio", "xMidYMid meet"))
+    check_surface(width, height, ss)
     # map user coordinates -> supersampled buffer space
     base = raster.Mat(base.a * ss, base.b * ss, base.c * ss, base.d * ss, base.e * ss, base.f * ss)
 
     ops = _Ops(width, height, ss, background)
-    grads = raster._collect_defs(root)
-    for child in list(root):
-        _walk(child, grads, base, 1.0, ops, ss)
+    grads = cache.definitions(root, raster._collect_defs) if cache else raster._collect_defs(root)
+    walk_root(root, grads, base, ops, ss, cache)
     return width, height, ops.finalize()
 
 
@@ -324,7 +344,7 @@ def _emit_shape(el, subpaths, mat, sub_op, ops, grads):
         return
     xs = [p[0] for p in local]
     ys = [p[1] for p in local]
-    bbox = (min(xs), min(ys), max(xs), max(ys))
+    bbox = (min(xs), min(ys), max(xs)-min(xs), max(ys)-min(ys))
     tpaths = [[_xf(mat, px, py) for px, py in sp] for sp in subpaths]
 
     # fill
@@ -332,11 +352,10 @@ def _emit_shape(el, subpaths, mat, sub_op, ops, grads):
     if spec is not None and op > 0:
         rule = _attr(el, "fill-rule", "nonzero")
         mul = op * sub_op
-        for sp in tpaths:
-            ops.fill_poly(sp, rule, spec, mul)
+        ops.fill_paths(tpaths, rule, spec, mul)
 
     # stroke
-    stroke_w = _num(el, "stroke-width", 0.0)
+    stroke_w = _num(el, "stroke-width", 1.0)
     if _attr(el, "stroke") not in (None, "none", "") and stroke_w > 0:
         spec2, op2 = _shape_paint(el, "stroke", bbox, mat, grads, sub_op)
         if spec2 is not None and op2 > 0:
@@ -344,78 +363,141 @@ def _emit_shape(el, subpaths, mat, sub_op, ops, grads):
             cap = _attr(el, "stroke-linecap", "butt")
             join = _attr(el, "stroke-linejoin", "miter")
             closed = raster._is_closed(el)
-            sw = stroke_w * ops.ss
-            mul = op2 * sub_op
-            for sp in tpaths:
-                for poly in _stroke_polys(sp, sw, cap, join, closed, dash):
-                    ops.fill_poly(poly, "nonzero", spec2, mul)
+            offset = _num(el, "stroke-dashoffset", 0)
+            miter = _num(el, "stroke-miterlimit", 4)
+            # Construct widths, caps and dash lengths in local space first.
+            # Transform the stroke envelope (not the centreline) for skew,
+            # nonuniform scale, nested groups and viewBox zoom.
+            polygons = []
+            for sp in subpaths:
+                for poly in _stroke_polys(sp, stroke_w, cap, join, getattr(sp, "closed", closed), dash, offset, miter):
+                    polygons.append([mat.xf(*p) for p in poly])
+            ops.fill_paths(polygons, "nonzero", spec2, op2 * sub_op)
 
 
 def _emit_text(el, grads, mat, sub_op, ops):
-    text = (el.text or "") + "".join((ch.text or "") for ch in list(el))
+    text = "".join(el.itertext())
     if not text.strip():
         return
-    font_size = _num(el, "font-size", 16.0) * ops.ss
-    x = _num(el, "x", 0)
-    y = _num(el, "y", 0)
-    dx = _num(el, "dx", 0)
+    size = _num(el, "font-size", 16.0)
+    x, y = _num(el, "x", 0), _num(el, "y", 0)
     anchor = _attr(el, "text-anchor", "start")
-
-    # measure
-    w = 0
-    for ch in text:
-        key = ch.upper() if ch.islower() else ch
-        if key not in raster._GLYPHS:
-            key = " "
-        w += raster._GLYPH_ADV
-    w *= font_size / 7.0
-
-    ax, ay = _xf(mat, x + dx, y)
-    ox = ax
-    if anchor == "middle":
-        ox = ax - w / 2.0
-    elif anchor == "end":
-        ox = ax - w
-
-    # A real bbox in user space, so gradient-filled text resolves instead of
-    # crashing on `bbox=None` (and so url(#g) fills are not silently dropped).
-    glyph_h = font_size
-    bbox = (ax, ay, max(1.0, w), max(1.0, glyph_h))
-    spec, op = _shape_paint(el, "fill", bbox, mat, grads, sub_op)
+    x, _, right, _ = raster.text_run_box(text, x, y, size, anchor, _num(el, "dx", 0))
+    # SVG uses the alphabetic baseline, not the top-left corner of the glyph.
+    y -= size * (0.5 if _attr(el, "dominant-baseline") in ("central", "middle") else 1)
+    spec, op = _shape_paint(el, "fill", (x,y,right-x,size), mat, grads, sub_op)
     if spec is None or op <= 0:
         return
-
-    cx = ox
-    scale = font_size / 7.0
-    mul = op * sub_op
+    scale = size / 7.0
     for ch in text:
-        key = ch.upper() if ch.islower() else ch
-        if key not in raster._GLYPHS:
-            key = " "
-        glyph = raster._GLYPHS[key]
+        polygons = []
+        glyph = raster._GLYPHS.get(ch.upper(), raster._GLYPHS[" "])
         for gy, row in enumerate(glyph):
             for gx, bit in enumerate(row):
                 if bit == "1":
-                    ops.fill_rect(cx + gx * scale, ay + gy * scale, scale, scale, spec, mul)
-        cx += raster._GLYPH_ADV * scale
+                    px, py = x + gx*scale, y + gy*scale
+                    polygons.append([mat.xf(px + dx*scale, py + dy*scale)
+                                     for dx, dy in ((0,0), (1,0), (1,1), (0,1))])
+        ops.fill_paths(polygons, "nonzero", spec, op * sub_op)
+        x += raster._GLYPH_ADV * scale
 
 
-def _walk(el, grads, mat, op, ops, ss):
-    if not _visible(el):
-        return
+_INHERITED = ("color", "visibility", "fill", "fill-rule", "fill-opacity", "stroke", "stroke-width",
+              "stroke-opacity", "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "stroke-linecap",
+              "stroke-linejoin", "font-size", "text-anchor", "dominant-baseline")
+
+
+def walk_root(root, grads, base, ops, ss, cache=None):
+    _walk(root, grads, base, 1.0, ops, ss, cache)
+
+
+def _walk(source, grads, mat, op, ops, ss, cache, inherited=()):
+    if cache:
+        cache.tick()
+    record = cache and isinstance(ops, _Ops) and source in cache.constants
+    if isinstance(ops, _Ops) and len(ops.ops) > PAINT_BYTES:
+        raise ValueError("Native paint stream exceeds 128 MiB.")
+    if record:
+        cached = cache.fragments.get(source)
+        if cached is not None:
+            chunk, n = cached
+            ops.ops.extend(chunk)
+            ops.n_ops += n
+            cache.hits += 1
+            return
+        offset, n = len(ops.ops), ops.n_ops
+
+    el = source
+    if inherited:
+        # Never write inherited attributes to the sampler's shared XML tree.
+        # The previous walk permanently froze the first frame's parent fill.
+        patch = {k: v for k, v in inherited if _attr(el, k) in (None, "inherit")}
+        if patch:
+            el = copy(source)
+            el.attrib = {**source.attrib, **patch}
+            if source.get("style"):
+                # An explicit CSS "inherit" would otherwise mask the resolved
+                # presentation attribute. Keep the source tree untouched.
+                el.set("style", ";".join(
+                    part for part in source.get("style").split(";")
+                    if part.partition(":")[0].strip().lower() not in patch
+                ))
     tag = el.tag.rsplit("}", 1)[-1]
-    op_attr = _attr(el, "opacity")
-    sub_op = 1.0 if op_attr is None else max(0.0, min(1.0, strip_units(op_attr)))
-    m = raster.parse_transform(_attr(el, "transform"), mat)
-    child_op = op * sub_op
-    if tag == "g":
-        for child in list(el):
-            _walk(child, grads, m, child_op, ops, ss)
+    if _attr(el, "display") == "none":
         return
+    # Unlike display:none, visibility may be overridden by a descendant.
+    if tag not in ("svg", "g") and _attr(el, "visibility") in ("hidden", "collapse"):
+        return
+    opacity = op * _opacity(_attr(el, "opacity"))
+    if opacity <= 0:
+        return
+    # Group/shape opacity applies *once after* its contents overlap. Avoid an
+    # isolated buffer on single-paint chains (common in Studio-generated SVG).
+    group = tag in ("svg", "g")
+    isolate = opacity < 1 and ((group and len(el) > 1) or
+        (not group and _attr(el, "stroke") not in (None, "none", "")
+         and _attr(el, "fill") != "none" and _num(el,"stroke-width",1) > 0))
+    if isolate:
+        ops.open_layer()
+    m = raster.parse_transform(_attr(el, "transform"), mat)
+    child_op = 1.0 if isolate else opacity
+    if group:
+        inheritable = [(k, v) for k in _INHERITED if (v := _attr(el, k)) is not None]
+        for child in el:
+            _walk(child, grads, m, child_op, ops, ss, cache, inheritable)
+    else:
+        _leaf(el, tag, grads, m, child_op, ops, ss, cache, source)
+    if isolate:
+        ops.close_layer(opacity)
+    if record:
+        cache.put(source, ops, offset, n)
+
+
+def _leaf(el, tag, grads, m, child_op, ops, ss, cache, source):
     if tag in ("defs", "clipPath", "mask", "symbol", "title", "desc", "metadata", "style",
                "linearGradient", "radialGradient"):
         return
     if tag in ("rect", "circle", "ellipse", "line", "polyline", "polygon", "path"):
-        _emit_shape(el, raster.shape_subpaths(el, tag), m, child_op, ops, grads)
+        # Preserve subpixel X coverage. Native paint_rect uses the same
+        # half-open scanline centre rule as arbitrary contours.
+        if (tag=="rect" and not m.b and not m.c and hasattr(ops, "fill_rect")
+                and _attr(el,"stroke") in (None,"none","")
+                and not _num(el,"rx",0) and not _num(el,"ry",0)):
+            x,y = _num(el,"x",0),_num(el,"y",0)
+            w,h = _num(el,"width",0),_num(el,"height",0)
+            if w <= 0 or h <= 0:
+                return
+            spec, mul = _shape_paint(el, "fill", (x,y,w,h), m, grads, child_op)
+            if spec and mul > 0:
+                x1, y1 = m.xf(x,y)
+                x2, y2 = m.xf(x+w,y+h)
+                ops.fill_rect(min(x1,x2), min(y1,y2), abs(x2-x1), abs(y2-y1), spec, mul*child_op)
+            return
+        # Transformed flatness <= 0.10 destination pixels, even under skew.
+        scale = max(1e-7, math.hypot(m.a, m.b, m.c, m.d))
+        tol = .10 * ss / scale
+        paths = (cache.paths(source, tol, raster.shape_subpaths)
+                 if cache and tag == "path" else raster.shape_subpaths(el, tag, tol))
+        _emit_shape(el, paths, m, child_op, ops, grads)
     elif tag == "text":
         _emit_text(el, grads, m, child_op, ops)

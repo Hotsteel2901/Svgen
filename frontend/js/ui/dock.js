@@ -38,7 +38,17 @@ export class Dock {
         dataset: { tab: tab.id },
         "aria-selected": String(this.tab === tab.id),
       }, [h("span", { html: icon(tab.icon, 14) }), h("span", { text: t(tab.label) })]);
-      btn.addEventListener("click", () => this.open(tab.id));
+      btn.addEventListener("click", () => this.app.openDock(tab.id));
+      btn.addEventListener("keydown",e=>{
+        if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return;
+        e.preventDefault();
+        e.stopPropagation();
+        const index=e.key==="Home"?0:e.key==="End"?TABS.length-1:
+          (TABS.indexOf(tab)+(e.key==="ArrowRight"?1:-1)+TABS.length)%TABS.length;
+        const id=TABS[index].id;
+        this.app.openDock(id);
+        this.tabButtons.get(id).focus();
+      });
       tabsEl.appendChild(btn);
       this.tabButtons.set(tab.id, btn);
     }
@@ -61,9 +71,10 @@ export class Dock {
   mount(id) {
     const def = TABS.find((tab) => tab.id === id);
     this.body.innerHTML = "";
+    this.body.scrollTop=0;
     let pane = this.panes.get(id);
     if (!pane) {
-      pane = new def.Pane(this.app, this.body);
+      pane = this.app.scoped(()=>new def.Pane(this.app, this.body));
       this.panes.set(id, pane);
     } else {
       this.body.appendChild(pane.el);
@@ -82,9 +93,9 @@ export class Dock {
 
   rebuild() {
     const current = this.tab;
+    for(const pane of this.panes.values()) { pane.unsubscribe?.();pane.destroy?.(); }
     this.panes.clear();
-    this.tab = null;
+    this.tab=current;
     this.render();
-    this.open(current);
   }
 }

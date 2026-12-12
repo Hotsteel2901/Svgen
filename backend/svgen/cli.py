@@ -2,7 +2,7 @@
 
     svgen info
     svgen validate file.svg
-    svgen render file.svg -f png|jpg|bmp|webp|gif|mp4|webm [--width W] [--height H]
+    svgen render file.svg -f png|jpg|bmp|webp|gif|mp4|webm|zip [--width W] [--height H]
     svgen render - < input.svg -f png -o out.png
     svgen serve [--host H] [--port P] [--static DIR] [--open] [--logs on|off]
     svgen logs on|off
@@ -13,10 +13,9 @@ import os
 import sys
 import webbrowser
 
-from . import platform, __version__
+from . import __version__, animate, platform, renderer
 from .logs import log
 from .platform import fs
-from . import renderer, animate
 
 
 def cmd_info(args):
@@ -64,7 +63,7 @@ def _validate_svg(svg_text):
         root = ET.fromstring(svg_text)
         count = len([e for e in root.iter()])
         result["elements"] = count
-    except Exception as exc:
+    except (ET.ParseError, ValueError) as exc:
         return {"ok": False, "error": str(exc)}
     return result
 
@@ -90,13 +89,15 @@ def cmd_render(args):
         sys.stderr.flush()
 
     if fmt in renderer.SUPPORTED_VIDEO:
+        if fmt == "gif" and args.fps > 50 and verbose:
+            print("GIF sampled at 50 fps; frame delays use cumulative centiseconds.", file=sys.stderr)
         data = renderer.render_video(svg_text, fmt, args.width, args.height,
                                      args.duration, args.fps, args.background,
-                                     args.engine, args.quality, progress)
+                                     args.engine, args.quality, progress, supersample=args.supersample)
     else:
         data = renderer.render_static(svg_text, fmt, args.width, args.height,
                                       args.background, args.engine, args.quality,
-                                      progress)
+                                      progress, supersample=args.supersample)
     if verbose and sys.stderr.isatty():
         sys.stderr.write("\r" + " " * 40 + "\r")
 
@@ -164,7 +165,7 @@ def cmd_build_rs(args):
         return 1
     cmd = ["cargo", "build", "--release"] if not args.debug else ["cargo", "build"]
     print("Building svgen_rs (%s)..." % crate)
-    proc = sp.run(cmd, cwd=crate)
+    proc = sp.run(cmd, cwd=crate, check=False)
     if proc.returncode != 0:
         print("Build failed — is Rust (cargo) installed?", file=sys.stderr)
         return 1
@@ -186,6 +187,7 @@ def main(argv=None):
                "  svgen info\n"
                "  svgen validate art.svg\n"
                "  svgen render art.svg -f png -o out.png\n"
+               "  svgen render art.svg -f zip --fps 24 -o frames.zip  # RGBA PNG sequence\n"
                "  svgen render art.svg -f mp4 --duration 2 --fps 30 -o out.mp4\n"
                "  svgen serve --port 8090 --open\n"
                "  svgen logs on\n")
@@ -209,10 +211,11 @@ def main(argv=None):
     p_render.add_argument("--width", type=int, default=None)
     p_render.add_argument("--height", type=int, default=None)
     p_render.add_argument("--duration", type=float, default=None, help="video length in seconds")
-    p_render.add_argument("--fps", type=int, default=30, help="video frame rate")
+    p_render.add_argument("--fps", type=int, default=30, help="animation frame rate (1-120; GIF capped at 50)")
     p_render.add_argument("--background", default=None, help="background color (hex)")
     p_render.add_argument("--engine", default="auto", choices=["auto", "chrome", "firefox", "raster", "rust"])
-    p_render.add_argument("--quality", type=int, default=None, help="JPEG/MP4 quality (0-100)")
+    p_render.add_argument("--supersample", type=int, choices=[1,2,3,4], default=2, help="Native raster samples per axis; choose --engine rust or raster (default: 2)")
+    p_render.add_argument("--quality", type=int, default=None, help="JPEG/WebP quality or MP4/WebM CRF (lower CRF gives higher quality)")
     p_render.add_argument("-o", "--output", default=None, help="output file path")
     p_render.set_defaults(func=cmd_render)
 

@@ -66,7 +66,7 @@ export function parseColor(input) {
   if (Array.isArray(input)) return input.slice(0, 4);
   const s = String(input).trim().toLowerCase();
   if (!s || s === "none" || s === "currentcolor") return null;
-  if (s in NAMED) {
+  if (Object.hasOwn(NAMED,s)) {
     const v = NAMED[s];
     return v ? v.slice() : null;
   }

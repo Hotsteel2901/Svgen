@@ -1,3 +1,4 @@
+import { matchingRecipe } from "./figures.js";
 /**
  * SVG → scene import.
  *
@@ -8,10 +9,10 @@
  * reported rather than silently dropped.
  */
 
-import { createElement, FONT_FAMILIES, FONT_STACK, measureText } from "./elements.js";
-import { parseNumbers, uid, escapeXML } from "./util.js";
+import { createElement, familyCss, FONT_FAMILIES, localBounds, measureText } from "./elements.js";
+import { parseNumbers, clamp } from "./util.js";
 import { parseColor, toHex } from "./color.js";
-import { parsePathData } from "./svg-path.js";
+import { parseContours, contourBounds, mapContours } from "./curves.js";
 
 /** 2-D affine matrix [a, b, c, d, e, f]. */
 const IDENTITY = [1, 0, 0, 1, 0, 0];
@@ -39,7 +40,7 @@ export function decompose(m) {
   const det = a * d - b * c;
   const scaleY = scaleX === 0 ? 0 : det / scaleX;
   const rotation = Math.atan2(b, a) * (180 / Math.PI);
-  return { x: e, y: f, rotation, scaleX, scaleY };
+  return { x: e, y: f, rotation, scaleX, scaleY, skew: scaleX ? (a * c + b * d) / (scaleX * scaleX) : 0 };
 }
 
 export function parseTransform(text) {
@@ -89,9 +90,23 @@ export function parseTransform(text) {
 }
 
 const STYLE_PROPS = [
-  "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
-  "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "opacity", "display",
-  "visibility", "font-family", "font-size", "font-weight", "text-anchor",
+  "fill",
+  "fill-opacity",
+  "fill-rule",
+  "stroke",
+  "stroke-width",
+  "stroke-opacity",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "stroke-dasharray",
+  "stroke-dashoffset",
+  "opacity",
+  "display",
+  "visibility",
+  "font-family",
+  "font-size",
+  "font-weight",
+  "text-anchor",
 ];
 
 function parseStyleAttr(style) {
@@ -117,13 +132,24 @@ function collectStyle(el, inherited) {
     const value = inlineValue !== undefined ? inlineValue : attrValue;
     if (value !== undefined && value !== null && value !== "inherit") style[prop] = value;
   }
+  const opacity = inline.opacity ?? el.getAttribute("opacity");
+  if (opacity != null) style.opacity = unit(opacity, 1) * (inherited.opacity ?? 1);
   return style;
+}
+
+function unit(value, fallback, scale = 1) {
+  const n = parseFloat(value);
+  if (!Number.isFinite(n)) return fallback;
+  return String(value).trim().endsWith("%") ? (n * scale) / 100 : n;
 }
 
 /* ---------------------------------------------------------------- importer */
 
 export function parseSVG(text, options = {}) {
   const warnings = [];
+  if (text.length > 16 * 1024 ** 2 || /<!DOCTYPE|<!ENTITY/i.test(text)) {
+    throw new Error("SVG > 16 MiB or contains a DTD / 文件过大或包含 DTD");
+  }
   let doc;
   try {
     doc = new DOMParser().parseFromString(text, "image/svg+xml");
@@ -132,7 +158,12 @@ export function parseSVG(text, options = {}) {
   }
   const parseError = doc.querySelector("parsererror");
   if (parseError) {
-    return { elements: [], warnings: ["invalid SVG: " + parseError.textContent.slice(0, 120)], width: 0, height: 0 };
+    return {
+      elements: [],
+      warnings: ["invalid SVG: " + parseError.textContent.slice(0, 120)],
+      width: 0,
+      height: 0,
+    };
   }
   const root = doc.documentElement;
   if (!root || root.nodeName.toLowerCase() !== "svg") {
@@ -141,25 +172,41 @@ export function parseSVG(text, options = {}) {
 
   // Page size, in the order the SVG spec resolves it.
   const vb = parseNumbers(root.getAttribute("viewBox") || "");
-  let width = parseFloat(root.getAttribute("width")) || (vb.length === 4 ? vb[2] : 0) || 0;
-  let height = parseFloat(root.getAttribute("height")) || (vb.length === 4 ? vb[3] : 0) || 0;
-  let offsetX = 0;
-  let offsetY = 0;
+  if (
+    root.hasAttribute("viewBox") &&
+    (vb.length !== 4 || !vb.every(Number.isFinite) || vb[2] <= 0 || vb[3] <= 0)
+  ) {
+    throw new Error("Invalid viewBox / 画板坐标无效");
+  }
+  const size = (key, axis) => {
+    const raw = root.getAttribute(key)?.trim();
+    const basis = vb.length === 4 ? vb[axis] : 0;
+    if (!raw || raw.endsWith("%")) return basis;
+    const n = parseFloat(raw);
+    if (!Number.isFinite(n) || n <= 0) throw Error("Invalid SVG size / SVG 尺寸无效");
+    const unit = raw.match(/(?:[a-z]+)$/i)?.[0]?.toLowerCase();
+    return n * ({ in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pt: 96 / 72, pc: 16 }[unit] || 1);
+  };
+  let width = size("width", 2),
+    height = size("height", 3);
   let baseMatrix = IDENTITY.slice();
   if (vb.length === 4) {
     const [vx, vy, vw, vh] = vb;
     if (vw > 0 && vh > 0) {
       if (width > 0 && height > 0) {
-        const s = Math.min(width / vw, height / vh);
-        baseMatrix = [s, 0, 0, s, -vx * s + (width - vw * s) / 2, -vy * s + (height - vh * s) / 2];
+        const par = root.getAttribute("preserveAspectRatio") || "xMidYMid meet";
+        const s = (par.includes("slice") ? Math.max : Math.min)(width / vw, height / vh);
+        const sx = par.includes("none") ? width / vw : s,
+          sy = par.includes("none") ? height / vh : s;
+        const dx = par.includes("xMin") ? 0 : par.includes("xMax") ? 1 : 0.5;
+        const dy = par.includes("YMin") ? 0 : par.includes("YMax") ? 1 : 0.5;
+        baseMatrix = [sx, 0, 0, sy, -vx * sx + (width - vw * sx) * dx, -vy * sy + (height - vh * sy) * dy];
       } else {
         baseMatrix = [1, 0, 0, 1, -vx, -vy];
         width = width || vw;
         height = height || vh;
       }
     }
-    offsetX = vx;
-    offsetY = vy;
   }
   if (!width || !height) {
     width = width || 1280;
@@ -169,17 +216,24 @@ export function parseSVG(text, options = {}) {
 
   const elements = [];
   const uses = [];
+  options = { ...options, viewport: vb.length === 4 ? vb.slice(2) : [width, height] };
+  if (root.querySelector("animate,animateTransform,animateMotion"))
+    warnings.push("SVG animation imported as base geometry / SVG 动画仅导入基础图形，动画请使用工程文件");
+  if (root.querySelector("[mask],[clip-path],[filter],image,pattern,style"))
+    warnings.push(
+      "External styling, image, pattern, clip or filter needs review / 样式表、图像、图案、裁剪与滤镜未导入",
+    );
 
   walk(root, {
-    matrix: baseMatrix,
-    style: {
+    matrix: multiply(baseMatrix, parseTransform(root.getAttribute("transform"))),
+    style: collectStyle(root, {
       fill: "black",
       "stroke-width": "1",
       "font-size": "16",
       "font-weight": "400",
       "text-anchor": "start",
       "font-family": "",
-    },
+    }),
     depth: 0,
     elements,
     warnings,
@@ -196,27 +250,44 @@ export function parseSVG(text, options = {}) {
       continue;
     }
     const before = elements.length;
-    walk(target, {
-      matrix: multiply(u.matrix, [1, 0, 0, 1, u.x, u.y]),
-      style: u.style,
-      depth: 0,
-      elements,
-      warnings,
-      uses: [],
-      doc,
-      options,
-      clone: true,
-    });
+    walk(
+      { children: [target] },
+      {
+        matrix: multiply(u.matrix, [1, 0, 0, 1, u.x, u.y]),
+        style: u.style,
+        depth: 0,
+        elements,
+        warnings,
+        uses: [],
+        doc,
+        options,
+        clone: true,
+      },
+    );
     if (elements.length === before) warnings.push(`<use href="#${u.href}"> produced nothing`);
   }
 
   return { elements, warnings, width: Math.round(width), height: Math.round(height) };
 }
 
-const SKIP_TAGS = new Set(["defs", "title", "desc", "metadata", "style", "script", "clippath", "mask", "filter", "symbol", "marker"]);
+const SKIP_TAGS = new Set([
+  "defs",
+  "title",
+  "desc",
+  "metadata",
+  "style",
+  "script",
+  "clippath",
+  "mask",
+  "filter",
+  "symbol",
+  "marker",
+]);
 
 function walk(node, ctx) {
+  if (ctx.depth > 128) throw new Error("SVG nesting > 128 / 嵌套过深");
   for (const child of Array.from(node.children || [])) {
+    if (ctx.elements.length + ctx.uses.length > 20000) throw new Error("SVG > 20000 layers / 图层过多");
     const tag = child.nodeName.toLowerCase().replace(/^.*:/, "");
     if (SKIP_TAGS.has(tag)) continue;
     if (tag === "lineargradient" || tag === "radialgradient" || tag === "pattern") continue;
@@ -227,7 +298,7 @@ function walk(node, ctx) {
     if (style.display === "none" || style.visibility === "hidden") continue;
 
     if (tag === "g" || tag === "a" || tag === "switch" || tag === "svg") {
-      walk(child, { ...ctx, matrix, style });
+      walk(child, { ...ctx, matrix, style, depth: ctx.depth + 1 });
       continue;
     }
     if (tag === "use") {
@@ -250,6 +321,12 @@ function walk(node, ctx) {
     }
     const el = convertShape(child, tag, matrix, style, ctx);
     if (el) ctx.elements.push(el);
+    else if (
+      !tag.startsWith("animate") &&
+      !["path", "line", "polyline", "circle", "rect", "ellipse", "polygon"].includes(tag)
+    ) {
+      ctx.warnings.push("Unsupported / 未导入: " + tag);
+    }
   }
 }
 
@@ -321,24 +398,36 @@ function convertShape(node, tag, matrix, style, ctx) {
     case "path": {
       const d = node.getAttribute("d");
       if (!d) return null;
-      const subpaths = parsePathData(d);
-      if (!subpaths.length) {
-        ctx.warnings.push("a <path> could not be parsed and was skipped");
+      const generated = matchingRecipe(node.getAttribute("data-svgen-figure"), d);
+      if (generated) {
+        el = createElement("path", generated);
+        break;
+      }
+      const contours = parseContours(d);
+      if (!contours.length) {
+        ctx.warnings.push("Invalid or empty path / 路径为空");
         return null;
       }
-      const all = subpaths.flat();
-      if (all.length < 2) return null;
-      el = polylineFromPoints(all, isClosedPath(d));
-      el.closed = isClosedPath(d);
+      const b = contourBounds(contours);
+      const x = b.x + b.w / 2,
+        y = b.y + b.h / 2;
+      el = createElement("path", {
+        x,
+        y,
+        w: Math.max(1, b.w),
+        h: Math.max(1, b.h),
+        contours: mapContours(contours, (px, py) => [px - x, py - y]),
+        closed: contours.every((c) => c.closed),
+      });
       break;
     }
     default:
       return null;
   }
 
+  if (el.type === "path" && !el.contours) refitImportedPath(el);
   applyStyle(el, style, ctx, node);
-  applyMatrix(el, matrix, ctx);
-  if (el.type === "path") refitImportedPath(el);
+  applyMatrix(el, matrix);
   return el;
 }
 
@@ -347,10 +436,6 @@ function toPoints(value) {
   const pts = [];
   for (let i = 0; i + 1 < nums.length; i += 2) pts.push([nums[i], nums[i + 1]]);
   return pts;
-}
-
-function isClosedPath(d) {
-  return /[zZ]\s*$/.test(String(d).trim());
 }
 
 function polylineFromPoints(worldPts, closed) {
@@ -402,7 +487,7 @@ function convertText(node, matrix, style, ctx) {
   applyStyle(el, style, ctx, node);
 
   const anchor = el.align;
-  const m = measureText(el.text, el.fontSize, el.fontWeight, FONT_STACK);
+  const m = measureText(el.text, el.fontSize, el.fontWeight, familyCss(el.fontFamily));
   el.w = Math.max(1, m.width);
   el.h = Math.max(1, m.height);
   if (anchor === "center") {
@@ -414,10 +499,9 @@ function convertText(node, matrix, style, ctx) {
   }
   el.y = y - el.h / 2 + el.fontSize * 0.1;
 
-  const d = decompose(matrix);
-  el.x = el.x * d.scaleX + d.x;
-  el.y = el.y * d.scaleY + d.y;
-  el.rotation = d.rotation;
+  if (["middle", "central"].includes(node.getAttribute("dominant-baseline")))
+    el.y = y + (m.lines - 1) * el.fontSize * 0.6;
+  applyMatrix(el, matrix);
   return el;
 }
 
@@ -433,8 +517,11 @@ function collectText(node) {
 /* ---------------------------------------------------------------- paint */
 
 function applyStyle(el, style, ctx, node) {
-  const fill = resolvePaint(style.fill, ctx, "fill");
-  const stroke = resolvePaint(style.stroke, ctx, "stroke");
+  const fill = resolvePaint(style.fill, ctx, "fill", el);
+  const stroke = resolvePaint(style.stroke, ctx, "stroke", el);
+  el.fillRule = style["fill-rule"] === "evenodd" ? "evenodd" : "nonzero";
+  el.fillOpacity = clamp(unit(style["fill-opacity"], 1), 0, 1);
+  el.strokeOpacity = clamp(unit(style["stroke-opacity"], 1), 0, 1);
   el.fill = fill;
   el.stroke = stroke;
 
@@ -444,11 +531,17 @@ function applyStyle(el, style, ctx, node) {
   const op = parseFloat(style.opacity);
   if (Number.isFinite(op)) el.opacity = Math.min(1, Math.max(0, op));
 
-  if (style["stroke-linecap"]) el.strokeCap = style["stroke-linecap"];
-  if (style["stroke-linejoin"]) el.strokeJoin = style["stroke-linejoin"];
+  el.strokeCap = ["square", "round", "butt"].includes(style["stroke-linecap"])
+    ? style["stroke-linecap"]
+    : "butt";
+  el.strokeJoin = ["bevel", "round", "miter"].includes(style["stroke-linejoin"])
+    ? style["stroke-linejoin"]
+    : "miter";
 
+  const offset = parseFloat(style["stroke-dashoffset"]);
+  if (Number.isFinite(offset)) el.dashOffset = offset;
   const dash = parseNumbers(style["stroke-dasharray"] || "");
-  if (dash.length && el.strokeWidth > 0) el.dash = Math.max(0, dash[0] / el.strokeWidth);
+  if (dash.length && dash.every((n) => Number.isFinite(n) && n >= 0)) el.dashArray = dash;
 
   if (style["font-size"]) {
     const fs = parseFloat(style["font-size"]);
@@ -466,57 +559,87 @@ function applyStyle(el, style, ctx, node) {
   if (!el.name) el.name = node.getAttribute("id") || "";
 }
 
-function resolvePaint(value, ctx, kind) {
-  if (value === undefined || value === null) return kind === "stroke" ? null : null;
+function resolvePaint(value, ctx, kind, el) {
+  if (value == null) return null;
   const v = String(value).trim();
   if (!v || v === "none" || v === "transparent") return null;
-  if (v.startsWith("url(")) {
-    const id = v.slice(4, v.lastIndexOf(")")).replace(/["'#\s]/g, "");
-    const grad = ctx.doc.getElementById(id);
+  const match = /^url\(\s*["']?#([^'"\)\s]+)["']?\s*\)/i.exec(v);
+  if (match) {
+    const grad = readGradient(ctx, ctx.doc.getElementById(match[1]), el);
     if (grad) {
-      const stops = Array.from(grad.querySelectorAll("stop"));
-      const first = stops[0];
-      const last = stops[stops.length - 1];
-      const c1 = first && parseColor(first.getAttribute("stop-color") || "#000");
-      const c2 = last && parseColor(last.getAttribute("stop-color") || "#000");
-      if (c1 && c2) {
-        // No gradient model in v2 — approximate with the midpoint colour and
-        // tell the user, rather than silently dropping the paint.
-        const rgb = [0, 1, 2].map((i) => Math.round((c1[i] + c2[i]) / 2));
-        ctx.warnings.push(`gradient #${id} approximated with a flat colour`);
-        return toHex([rgb[0], rgb[1], rgb[2], 1]);
-      }
+      el[kind === "fill" ? "gradient" : "strokeGradient"] = grad;
+      return grad.stops[0].color;
     }
-    ctx.warnings.push(`unsupported paint ${v}`);
+    ctx.warnings.push("Unsupported paint / 未解析画笔: " + v);
     return null;
   }
   const c = parseColor(v);
-  if (!c) return null;
-  if (c[3] === 0) return null;
-  return toHex(c);
+  if (!c) ctx.warnings.push("Unsupported colour / 未解析颜色: " + v);
+  return c && c[3] !== 0 ? toHex(c, true) : null;
 }
 
-/* ---------------------------------------------------------------- transform */
-
-function applyMatrix(el, matrix, ctx) {
-  const d = decompose(matrix);
-  if (el.type === "path") {
-    // Geometry is already in user space; only lift the placement.
-    el.x += d.x;
-    el.y += d.y;
-    if (d.rotation) el.rotation = (el.rotation || 0) + d.rotation;
-    if (d.scaleX !== 1 || d.scaleY !== 1) {
-      el.scaleX = (el.scaleX || 1) * d.scaleX;
-      el.scaleY = (el.scaleY || 1) * d.scaleY;
+function readGradient(ctx, node, el) {
+  if (!node || !["linearGradient", "radialGradient"].includes(node.localName)) return null;
+  const chain = [];
+  let n = node;
+  while (n && !chain.includes(n) && chain.length < 32) {
+    chain.push(n);
+    const ref = n.getAttribute("href") || n.getAttribute("xlink:href");
+    n = ref?.startsWith("#") ? ctx.doc.getElementById(ref.slice(1)) : null;
+  }
+  const attr = (k) => chain.find((n) => n.hasAttribute(k))?.getAttribute(k);
+  const source = chain.find((n) => n.querySelector("stop"));
+  if (!source) return null;
+  const stops = [];
+  for (const stop of source.querySelectorAll("stop")) {
+    const style = parseStyleAttr(stop.getAttribute("style"));
+    const color = parseColor(style["stop-color"] || stop.getAttribute("stop-color") || "#000");
+    if (!color) {
+      ctx.warnings.push("Unrecognized gradient stop / 色标颜色无法识别");
+      continue;
     }
-    return;
+    const opacity = clamp(unit(style["stop-opacity"] ?? stop.getAttribute("stop-opacity"), 1) * color[3], 0, 1);
+    const offset = clamp(unit(stop.getAttribute("offset"), 0), stops.at(-1)?.offset || 0, 1);
+    stops.push({ offset, opacity, color: toHex(color) });
   }
-  el.x = el.x * d.scaleX + d.x;
-  el.y = el.y * d.scaleY + d.y;
-  el.rotation = (el.rotation || 0) + d.rotation;
-  if (d.scaleX !== 1 || d.scaleY !== 1) {
-    el.w = Math.abs(el.w * d.scaleX);
-    el.h = Math.abs(el.h * d.scaleY);
-    el.strokeWidth = Math.abs(el.strokeWidth * ((Math.abs(d.scaleX) + Math.abs(d.scaleY)) / 2));
+  if (!stops.length) return null;
+  if (stops.length > 512) throw new Error("Gradient > 512 stops / 色标过多");
+  if (attr("fx") || attr("fy") || attr("fr"))
+    ctx.warnings.push("Off-centre focal points use the center / 径向渐变的独立焦点已居中");
+  const type = node.localName === "linearGradient" ? "linear" : "radial";
+  const local = attr("gradientUnits") === "userSpaceOnUse";
+  const [w, h] = local ? ctx.options.viewport : [1, 1];
+  let matrix = parseTransform(attr("gradientTransform"));
+  if (local) {
+    const b = localBounds(el),
+      bw = b.w || 1,
+      bh = b.h || 1;
+    matrix = multiply([1 / bw, 0, 0, 1 / bh, -(el.x + b.x) / bw, -(el.y + b.y) / bh], matrix);
   }
+  const spread = ["reflect", "repeat"].includes(attr("spreadMethod")) ? attr("spreadMethod") : "pad";
+  const g = { type, stops, matrix, spread };
+  if (type === "linear")
+    return {
+      ...g,
+      x1: unit(attr("x1"), 0, w),
+      y1: unit(attr("y1"), 0, h),
+      x2: unit(attr("x2"), w, w),
+      y2: unit(attr("y2"), 0, h),
+    };
+  const x1 = unit(attr("cx"), w / 2, w),
+    y1 = unit(attr("cy"), h / 2, h),
+    radius = Math.hypot(w, h) / Math.SQRT2;
+  return { ...g, x1, y1, x2: x1 + Math.max(0, unit(attr("r"), radius / 2, radius)), y2: y1 };
+}
+
+/** Geometry stays in local space. Decompose the complete transform, including
+ * the centre and (for lines) the bearing, once rather than losing translation
+ * when recentring a path. */
+function applyMatrix(el, matrix) {
+  const a = (el.rotation * Math.PI) / 180,
+    c = Math.cos(a),
+    s = Math.sin(a);
+  const full = multiply(matrix, [c, s, -s, c, el.x, el.y]);
+  if (!full.every(Number.isFinite)) throw new Error("Invalid transform / 变换数据异常");
+  Object.assign(el, decompose(full));
 }

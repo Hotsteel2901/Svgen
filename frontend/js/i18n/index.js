@@ -7,12 +7,35 @@ import { Emitter } from "../core/emitter.js";
 
 const DICT = {
   en: {
+    "help.studio":"Creation tools",
+    "studio.palette":"Quick actions",
+    "studio.slots":"Number shortcuts",
+    "studio.shapes":"Shape library",
+    "studio.templates":"Project templates",
+    "studio.colors":"Colour ramps",
+    "studio.recolour":"Replace document ink",
+    "studio.shelf":"My parts",
+    "studio.repeat":"Repeat selection",
+    "studio.guides":"Rulers & guides",
+    "studio.sheet":"Exposure sheet","studio.tween":"Tween & span","studio.onion":"Onion skin & motion path","studio.symbols":"Graphic symbols",
+    "cel.pose":"Insert pose key","cel.blank":"Insert blank key","cel.insert":"Insert frame","cel.remove":"Remove frame","cel.clear":"Clear exposure",
+    "studio.motion":"Motion studio",
+    "studio.markers":"Timeline cues",
+    "studio.history":"Edit history",
+    "studio.atlas":"Storyboard & sprite sheet",
+    "studio.copyStyle":"Copy layer style",
+    "studio.pasteStyle":"Paste layer style",
+    "studio.part":"Export selection SVG",
+
     "app.name": "SVGen",
     "app.tagline": "Studio",
 
     /* file */
     "file.new": "New",
-    "file.open": "Open project",
+    "file.open": "Open project or SVG…",
+    "file.menu": "Project & view menu",
+    "layers.search": "Find layers",
+    "draw.center": "Place shape or text at centre",
     "file.save": "Save project",
     "file.saveAs": "Save as…",
     "file.importSvg": "Import SVG…",
@@ -32,6 +55,12 @@ const DICT = {
     "edit.copy": "Copy",
     "edit.paste": "Paste",
     "edit.group": "Group",
+    "edit.ungroup": "Ungroup",
+    "tl.prevFrame": "Previous frame",
+    "tl.nextFrame": "Next frame",
+    "view.focusSelection": "Fit selection",
+    "view.focus": "Focus mode",
+    "doc.clearCanvas": "Clear unlocked layers",
     "edit.bringFront": "Bring to front",
     "edit.sendBack": "Send to back",
     "edit.raise": "Bring forward",
@@ -235,11 +264,14 @@ const DICT = {
     "prop.width": "Width",
     "prop.height": "Height",
 
+    "prop.dashOffset":"Dash offset",
+    "ease.snapIn":"Snap in","ease.backIn":"Anticipate","ease.bounceIn":"Bounce in","ease.elasticIn":"Elastic in",
     "ease.linear": "Linear",
     "ease.hold": "Hold",
     "ease.in": "Ease in",
     "ease.out": "Ease out",
     "ease.inout": "Ease in-out",
+    "ease.sine":"Sine","ease.soft":"Smooth","ease.snap":"Snap out","ease.back":"Overshoot","ease.bounce":"Bounce","ease.elastic":"Elastic",
     "ease.bezier": "Custom curve",
 
     /* export */
@@ -390,11 +422,34 @@ const DICT = {
   },
 
   zh: {
+    "help.studio":"创作工作台",
+    "studio.palette":"快速命令",
+    "studio.slots":"自定义数字键",
+    "studio.shapes":"图形库",
+    "studio.templates":"可编辑模板",
+    "studio.colors":"快速配色",
+    "studio.recolour":"批量换色",
+    "studio.shelf":"我的部件",
+    "studio.repeat":"阵列复制",
+    "studio.guides":"标尺与参考线",
+    "studio.sheet":"逐帧曝光表","studio.tween":"补间与帧段","studio.onion":"洋葱皮与运动路径","studio.symbols":"图形元件库",
+    "cel.pose":"插入姿势关键帧","cel.blank":"插入空白关键帧","cel.insert":"插入一帧","cel.remove":"移除一帧","cel.clear":"清除曝光标记",
+    "studio.motion":"动效工作室",
+    "studio.markers":"时间标记",
+    "studio.history":"编辑历史",
+    "studio.atlas":"分镜与精灵图集",
+    "studio.copyStyle":"复制图层样式",
+    "studio.pasteStyle":"粘贴图层样式",
+    "studio.part":"导出选区 SVG",
+
     "app.name": "SVGen",
     "app.tagline": "工作室",
 
     "file.new": "新建",
-    "file.open": "打开工程",
+    "file.open": "打开工程或 SVG…",
+    "file.menu": "工程与视图菜单",
+    "layers.search": "搜索图层",
+    "draw.center": "居中放置图形或文字",
     "file.save": "保存工程",
     "file.saveAs": "另存为…",
     "file.importSvg": "导入 SVG…",
@@ -413,6 +468,12 @@ const DICT = {
     "edit.copy": "复制",
     "edit.paste": "粘贴",
     "edit.group": "编组",
+    "edit.ungroup": "解组",
+    "tl.prevFrame": "上一帧",
+    "tl.nextFrame": "下一帧",
+    "view.focusSelection": "聚焦选中对象",
+    "view.focus": "专注模式",
+    "doc.clearCanvas": "清空未锁定图层",
     "edit.bringFront": "移到最前",
     "edit.sendBack": "移到最后",
     "edit.raise": "上移一层",
@@ -604,11 +665,14 @@ const DICT = {
     "prop.width": "宽度",
     "prop.height": "高度",
 
+    "prop.dashOffset":"虚线偏移",
+    "ease.snapIn":"急加速","ease.backIn":"预备反向","ease.bounceIn":"弹跳缓入","ease.elasticIn":"弹簧缓入",
     "ease.linear": "线性",
     "ease.hold": "保持",
     "ease.in": "缓入",
     "ease.out": "缓出",
     "ease.inout": "缓入缓出",
+    "ease.sine":"正弦","ease.soft":"平滑","ease.snap":"急停","ease.back":"回弹超越","ease.bounce":"弹跳","ease.elastic":"弹簧",
     "ease.bezier": "自定义曲线",
 
     "exp.title": "导出",
@@ -807,8 +871,8 @@ export function toggleLang() {
  * Unknown keys fall back to English, then to the key itself (visible, so it is
  * obvious during development that something is missing).
  */
-export function t(key, vars) {
-  const table = DICT[current] || DICT.en;
+export function t(key, vars, locale = current) {
+  const table = DICT[locale] || DICT.en;
   let text = table[key];
   if (text === undefined) text = DICT.en[key];
   if (text === undefined) return key;
@@ -839,3 +903,7 @@ export function initI18n() {
   document.documentElement.setAttribute("lang", current === "zh" ? "zh-CN" : "en");
   return current;
 }
+
+
+/** Colocate short bilingual labels used only by a single editor. */
+export const bi = (zh, en) => current === "zh" ? zh : en;

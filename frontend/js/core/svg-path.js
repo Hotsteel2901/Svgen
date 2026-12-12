@@ -264,7 +264,7 @@ function flattenQuadratic(push, x0, y0, cx, cy, x1, y1, tol) {
  * Elliptical arc → polyline, following the SVG spec's conversion from
  * endpoint parameterisation to centre parameterisation (F.6.5).
  */
-export function flattenArc(push, x0, y0, rx, ry, rotationDeg, largeArc, sweep, x1, y1, tol = 0.35) {
+export function flattenArc(push, x0, y0, rx, ry, rotationDeg, largeArc, sweep, x1, y1, tol = 0.35, addCubic) {
   if (rx === 0 || ry === 0) {
     push(x1, y1);
     return;
@@ -314,6 +314,22 @@ export function flattenArc(push, x0, y0, rx, ry, rotationDeg, largeArc, sweep, x
   if (!sweep && delta > 0) delta -= Math.PI * 2;
   else if (sweep && delta < 0) delta += Math.PI * 2;
 
+  if (addCubic) {
+    // SVG endpoint arc -> cubics of at most 45°. Unlike the display
+    // tessellation these control points survive unlimited node edits.
+    const count = Math.ceil(Math.abs(delta)/(Math.PI/4)) || 1;
+    const step = delta/count, k = 4/3 * Math.tan(step/4);
+    const pos = (angle, tangent=0) => {
+      const x = rx * (Math.cos(angle) - tangent*Math.sin(angle));
+      const y = ry * (Math.sin(angle) + tangent*Math.cos(angle));
+      return [cx + x*cosPhi - y*sinPhi, cy + x*sinPhi + y*cosPhi];
+    };
+    for (let i=0; i<count; i++) {
+      const a = theta1 + step*i, b = a + step;
+      addCubic(pos(a,k), pos(b,-k), i===count-1 ? [x1,y1] : pos(b));
+    }
+    return;
+  }
   // Step count from the arc length so the tolerance is respected.
   const radius = Math.max(rx, ry);
   const steps = Math.max(2, Math.min(720, Math.ceil((Math.abs(delta) * radius) / Math.max(0.5, tol * 6))));

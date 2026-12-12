@@ -1,286 +1,196 @@
 # SVGen Studio — SVG 绘图与动画工作室
 
-> **中文** · [English](README.md)
+> **中文** · [English](README.md) · [改动记录](CHANGELOG.md) · [工作台手册](docs/WORKBENCH.md#中文) · [动画手册](docs/FILM.md#中文) · [本轮验收](docs/R3-ACCEPTANCE-zh.md) · [第二轮记录](docs/R2-ACCEPTANCE-zh.md) · [首轮记录](docs/ACCEPTANCE-zh.md)
 
-一个完整的 SVG 插画 / 动画工作室：**纯 Python 后端 + 原生 Rust 光栅引擎 + 完全重写的模块化前端**。
+在本机绘制矢量图形、调关键帧并导出静帧或动画。前端是原生 ES Modules 和 Canvas 2D，后端以 Python 标准库为核心。无需前端构建、账号或联网服务。
 
-画出矢量图形，在关键帧时间轴上做动画，然后导出 **PNG / JPG / BMP / WebP / GIF / MP4 / WebM / SVG**。
+![动画工作台：潮汐航标，第 31 帧的双姿势海鸟与曝光表](docs/film-workbench.png)
 
-```
-┌─────────────── 前端（零依赖 ES 模块）───────────────┐
-│  Canvas 编辑  ·  关键帧时间轴  ·  图层面板  ·  导出   │
-└───────────────────────┬───────────────────────────┘
-                        │  HTTP /api（同步静帧 + 异步任务 + SSE 进度）
-┌───────────────────────┴───────────────────────────┐
-│  Python 编排：SVG 解析 · SMIL 烘焙 · 几何 · 编码     │
-└───────────────────────┬───────────────────────────┘
-                        │  紧凑二进制绘制指令流（C ABI）
-┌───────────────────────┴───────────────────────────┐
-│  Rust 光栅核心：扫描线填充 · 渐变 · 混合 · GIF 编码   │
-└───────────────────────────────────────────────────┘
+## 开始创作
+
+解压源码后，在仓库根目录运行：
+
+```sh
+python3 backend/svgen.py serve --host 127.0.0.1 --port 8090
 ```
 
----
+浏览器打开 [http://127.0.0.1:8090](http://127.0.0.1:8090)。用 `Ctrl+C` 停止服务。不要双击 HTML 或将本地服务暴露到公网。
 
-## 快速开始
+- 第一次打开会显示可拆解的 [日蚀轨道](examples/Eclipse.svgen.json)：1280 × 720，30 fps，3 秒。轻按空格播放，在图层中选「月影」检查轨道。示例也可从左上角菜单重新打开；[动画 SVG](examples/Eclipse.svg) 可单独预览。
+- 点左上角新建按钮开始空白工程。`Ctrl+O` 打开工程或按 SVG 原尺寸新建工程；`Ctrl+Shift+O` 将 SVG 导入当前作品。也支持拖入文件和粘贴 SVG。替换工程时可取消；草稿保存失败时先下载工程备份。
+- 按 `R` 拖出矩形，或直接按 `Enter` 将预设形状置于画板中心。按 `V` 选择；拖动空白处框选，`Shift` 加选。选中后拖角点缩放、顶部手柄旋转。数字标签可拖调，数值框支持精确输入。右键或触屏长按打开菜单。按 `Esc` 取消当前手势。
+- 画布中按住空格拖动或按鼠标中键平移；双指同时缩放和平移。桌面拖动侧栏边界、时间轴上沿改变大小，左上菜单可恢复布局。平板可收起侧栏；手机底栏切换图层、属性、播放、时间轴和导出，窄屏时间轴用「工具」展开更多操作。
 
-```bash
-cd backend
-python svgen.py serve --open      # 打开 http://localhost:8090
-```
+## 第三轮 · 逐帧动画与渲染（源码交付，未发布）
 
-后端也可以完全独立使用：
+按 `Shift+T` 选择[潮汐航标](examples/Beacon.svgen.json)，观察燕鸥的两张画交替曝光。`Shift+F` 在曝光表和属性轨道间切换，`Shift+W` 打开 15 种补间及帧段操作。`Shift+O` 设置前后帧，`F8` 管理联动的图形元件。旧工具保留。
 
-```bash
-python svgen.py info                             # 平台与工具探测
-python svgen.py engines                          # 渲染链路与可用格式
-python svgen.py validate art.svg                 # 校验 + 动画时间轴
-python svgen.py render art.svg -f png -o out.png
-python svgen.py render art.svg -f mp4 --duration 2 --fps 30 -o out.mp4
-python svgen.py render art.svg -f gif --width 640 --height 360 -o out.gif
-cat art.svg | python svgen.py render - -f webp -o out.webp
-python svgen.py build-rs                         # 编译原生 Rust 引擎（需要 cargo）
-```
+- [从海鸟开始练习](docs/FILM.md#中文) · [直接看动画 SVG](examples/Beacon.svg) · [实测与局限](docs/R3-ACCEPTANCE-zh.md)
+- 显式选 Rust 或 Python 光栅器可设置每轴 1–4 倍采样。4K 用至多 3 倍。旧原生库升级需重新执行 `python3 backend/svgen.py build-rs`，仅用标准库则无需构建。
+- 旧工程可打开。使用新元件、留白或虚线动画后，请保存单独副本，避免旧版本回存时丢失新字段。
 
-## 环境要求
+## 第二轮创作工作台升级（源码交付，未发布）
 
-| 组件 | 是否必需 | 说明 |
-| --- | --- | --- |
-| **Python 3.9+** | 必需 | 核心渲染零第三方依赖 |
-| **cargo** | 可选 | 一次性编译原生引擎；缺失时自动回退 |
-| **ffmpeg** | 可选 | 仅 `mp4` / `webm` 需要（`gif` 不需要） |
-| **Chrome / Edge / Firefox** | 可选 | 最高保真渲染（真实字体、CJK 文本、完整 SVG） |
-| **Pillow** | 可选 | `jpg` / `webp` 静帧与测试断言 |
+桌面切到**设计**，左侧可搜索图形、拖入画布，用导航图平移；切到**动画**展开时间轴，**专注**收起面板。手机点「插入」。Ctrl+K 双语搜索命令、图形和图层，Shift+K 为 1–9 绑定常用操作。
 
-`python svgen.py info` 会报告本机实际可用的一切。
+- **搭建：**40 种参数图形（Shift+S），在日蚀轨道之外新增 6 个可编辑模板（Shift+T）；收藏部件（Shift+U）、网格/环形/步进阵列、标尺与参考线、复合镂空、拆分轮廓和选区对映。
+- **配色：**16 套预设（Shift+C），复制粘贴样式，查找并替换包括渐变色标在内的原色（Shift+I），确认前可比较。
+- **动效：**15 种动效（Shift+M），包括沿路径写入普通关键帧；支持错峰、变速、连续曲线倒放、时间标记（M）与历史预览（Shift+H）。
+- **交付：**选区 SVG / 透明 PNG、浏览器本地图集 + JSON（Shift+E）及原导出管线。运行时无新依赖，工程仍为 v3，保留旧版迁移。
 
----
+试试[六图层示例「至日」](examples/Solstice.svgen.json)和[动画 SVG](examples/Solstice.svg)。[工作台手册](docs/WORKBENCH.md#中文)介绍完整操作、兼容性与限制；[原动画视图](docs/studio-preview.png)仍可使用。
 
-## 前端（全新架构）
+## 矢量与动画
 
-完全重写：ES 模块、无框架、无构建步骤、无第三方依赖。原来的 8 个全局脚本变成 33 个职责明确的模块。
+1. **着色。** 选中对象 → 属性 → 矢量编辑。选填充或描边，切换线性、径向或纯色。在色带空白处增加色标，可拖动、删除、输入位置与透明度；在画板上改变端点、圆心或半径。复制后的渐变独立保存。已有 SVG 渐变按对象局部坐标保存。
+2. **节点。** 选择路径并进入节点编辑，选锚点后可增删、拖动、切换角点和光滑点、编辑手柄、开闭轮廓。曲线细分直接作用于三次贝塞尔控制点，不反复采样成折线。导入圆弧会转成曲线近似。
+3. **组织。** 图层支持筛选、双击重命名、显隐、锁定和拖动排序。多选后成组，`Ctrl`/`Cmd` 点击进入单个成员。单层逻辑组不改变世界坐标、已有动画或堆叠顺序；先解组再组嵌套对象。锁定成员会阻止整组解组。选中至少三个可编辑对象，可按边界等间距分布。画板智能参考线、网格吸附与时间吸附是不同开关。
+4. **关键帧。** 选中对象和属性，在两个时刻分别设置值并打关键帧。支持 X、Y、旋转、缩放 X/Y、不透明度与描边宽度。展开图层轨道，滚动时间轴，用缩放按钮或 `Ctrl`+滚轮调节时间刻度。框选或用 `Shift` 跨轨加选；拖过中间帧不删除它们。释放时仅替换同一属性上重合的目标帧，冲突先预览，取消不修改轨道。
+5. **节奏。** 时间轴有焦点时，`←/→` 步进一帧，`Shift+←/→` 移动选中关键帧。`Ctrl+C/V` 在原轨复制并以播放头为粘贴起点，`Delete` 仅删除选中的帧。曲线面板标示受影响区段，可拖两只控制点、输入四个数值或用预设、重置。工作区间可用于循环与导出。原工程保留曲线；动画 SVG 以采样值表达运动，保持帧在切换点前插入紧邻样本。
 
-```
-frontend/
-├── index.html
-├── css/
-│   ├── tokens.css        设计令牌：颜色 / 字体 / 间距 / 动效 / 明暗主题
-│   ├── base.css          重置、排版、焦点环、滚动条、无障碍
-│   ├── components.css    按钮、输入、滑杆、色板、菜单、弹窗、提示
-│   ├── layout.css        应用外壳栅格：顶栏 / 工具栏 / 画布 / 侧栏 / 时间轴
-│   ├── panels.css        属性、图层、导出、关于面板
-│   └── timeline.css      走带、标尺、轨道、关键帧
-└── js/
-    ├── main.js           入口：装配外壳、按键映射
-    ├── core/             —— 与界面无关的引擎
-    │   ├── scene.js        文档模型、选择、变更与快照
-    │   ├── history.js      撤销 / 重做（快照式，可合并连续编辑）
-    │   ├── elements.js     图元定义、几何、边界、命中测试、SVG 路径
-    │   ├── anim.js         关键帧、缓动（含三次贝塞尔求解）、采样
-    │   ├── transform.js    2D 仿射变换工具
-    │   ├── render.js       Canvas 渲染器（棋盘格、洋葱皮、选择手柄）
-    │   ├── svg-export.js   场景 → SVG（SMIL，按后端契约采样）
-    │   ├── svg-import.js   SVG → 场景（变换、样式、`<use>`）
-    │   ├── svg-path.js     路径解析（M/L/H/V/C/S/Q/T/A/Z，弧线展开）
-    │   ├── color.js        颜色解析与转换
-    │   ├── util.js         通用工具
-    │   └── emitter.js      微型事件器
-    ├── ui/               —— 面板与外壳
-    │   ├── app.js          应用对象：文档、历史、播放、文件、后端
-    │   ├── stage.js        视口、缩放、平移、渲染循环
-    │   ├── dock.js         右侧面板容器
-    │   ├── inspector.js    属性 / 变换 / 外观 / 文本 / 动画 / 对齐
-    │   ├── layers.js       图层列表（拖拽排序、显隐、锁定、重命名）
-    │   ├── exportpane.js   导出（格式、引擎、进度、取消）
-    │   ├── infopane.js     关于、后端状态、字体声明、快捷键
-    │   ├── timeline.js     时间轴（走带、属性轨、关键帧、播放头）
-    │   ├── rail.js         左侧工具栏与取色
-    │   ├── topbar.js       顶栏
-    │   ├── controls.js     可复用控件（数值拖动、滑杆、色板…）
-    │   ├── icons.js        内联 SVG 图标集（24×24，无 emoji）
-    │   └── shell.js        提示、弹窗、菜单、工具提示、主题
-    ├── tools/index.js    交互：选择、变换、绘制、曲线、取色
-    ├── net/api.js        后端客户端（任务队列 + SSE + 断线重连）
-    └── i18n/index.js     中英双语（默认中文）
-```
+## 保存和恢复
 
-### 设计语言
+- `Ctrl+S` 下载工程；另存为会创建独立项目。点击保存状态或左上菜单「最近工程与恢复」检查草稿、恢复前一版、重试和清理。切换工程会终止旧的延时保存；另一标签页已修改同一草稿时，后写入的版本会分叉保存。
+- 工程版本 **3**。兼容旧版工程和 `svgen.scene.v2`，迁移不删除旧槽；合法空工程不会被示例覆盖。损坏、过新或非法工程不会自动替换打开的作品。旧版软件不理解新节点、分组和渐变字段，请保留原件。
+- 草稿依赖当前浏览器、配置及站点地址的本地存储，`localhost` 与 `127.0.0.1` 不共享。空间允许时保留一个前版本；清理站点数据、无痕窗口关闭或配额不足会影响恢复。请定期另存工程，不要把本地缓存当作备份。撤销历史仅限当前会话，最多 240 步、约 48 MiB（至少保留最后一步）。
 
-- **单一强调色**：青柠 `#cbff4d`，只用于状态与主动作
-- **中性石墨底**：图形才是主角，界面退到后面
-- **自绘线性图标**：24×24 描边图标，零 emoji、零图标字体
-- **发丝级分隔线**替代重阴影，仅浮层使用投影
-- **动效克制**：90–240ms，`prefers-reduced-motion` 下全部关闭
-- **明暗双主题**，令牌驱动，一键切换
-- 完整的 `:focus-visible` 焦点环与键盘可达性
+## 导出和回退
 
-### 功能
+在导出面板选格式、预设或宽高、比例锁、背景和引擎。静帧默认使用播放头，可切换首帧；动画支持全部、工作区间或自定义入点/出点。改变输出尺寸不修改画板，宽高比不符时等比居中。任务架显示请求及实际引擎、进度、取消、重试和再次下载。
 
-**绘制** — 选择 / 平移 / 取色、自由手绘、曲线（逐点点击）、文字、矩形、圆角矩形、
-椭圆、直线、箭头、多边形、星形；`Shift` 等比约束、`Alt` 从中心绘制、网格吸附。
-
-**编辑** — 多选、框选、拖拽排序、复制粘贴、再制、对齐（6 向）、翻转、
-层级调整、撤销 / 重做（连续编辑自动合并）、方向键微调。
-
-**变换手柄** — 8 个缩放手柄 + 旋转手柄；**旋转过的图形缩放时锚点保持不动**
-（手柄数学在图形自身的未旋转、未缩放空间里做）。
-
-**图层** — 拖拽重排、显隐、锁定、双击重命名、关键帧计数、右键菜单。
-
-**时间轴** — 走带、标尺（帧 / 秒刻度）、可折叠的属性子轨、
-颜色区分的关键帧菱形、拖动改时间、右键改缓动 / 删除、
-播放头拖动、洋葱皮、循环、吸附到帧。
-
-**发布** — `SVG / PNG / JPG / WebP / BMP / GIF / MP4 / WebM`，
-画布尺寸与预设、背景色或透明、时长 / 帧率 / 质量、渲染引擎选择、
-本机能力实时回显、**实时进度 + 取消**（视频渲染走任务队列）。
-
-**输入接管** — 工作室自己捕获鼠标与键盘，浏览器不会抢走操作：
-画布 / 图层 / 时间轴 / 输入框各有**自己的右键菜单**（删除、复制、粘贴、层级、对齐…），
-`Ctrl+P` `Ctrl+F` `Ctrl+S` `F3` 等浏览器快捷键被接管，
-`Ctrl+滚轮` 归画布缩放、中键归平移、拖放文件归导入。
-
-**画笔画布** — 画笔面板调粗细 / 不透明度 / 平滑 / 防抖，落笔时显示笔头圆环；
-笔刷工具**连续作画**，一笔接一笔不用重选工具；属性面板空白时就是画布设置，
-可一键填充整块画布（`Shift+B`）或恢复透明。
-
-**颜色即语言** — 同一个属性在属性面板、时间轴轨道、关键帧菱形上**同色**；
-图层行与时间轴行都带图形自身的颜色小方块，
-工具栏分组各有色带（选择=中性、绘制=青、形状=琥珀、涂色=青柠）。
-看一眼颜色就知道哪儿对哪儿，不用背。
-
-**工程文件** — `.svgen.json` 保存 / 打开、拖放导入、自动保存到浏览器、SVG 导入。
-
-**国际化** — 中文（默认）与英文，顶栏一键切换，选择会被记住。
-
-### 快捷键
-
-| 键 | 作用 | 键 | 作用 |
-| --- | --- | --- | --- |
-| `V` | 选择 | `R` / `U` | 矩形 / 圆角矩形 |
-| `P` | 自由手绘 | `O` | 椭圆 |
-| `B` | 曲线 | `L` / `A` | 直线 / 箭头 |
-| `T` | 文字 | `G` / `S` | 多边形 / 星形 |
-| `H` | 平移 | `I` | 取色 |
-| `空格` | 播放 / 暂停 | `K` | 在播放头打关键帧 |
-| `[` / `]` | 上 / 下一个关键帧 | `Home` / `End` | 到开头 / 结尾 |
-| `Ctrl+Z` | 撤销 | `Ctrl+Shift+Z` | 重做 |
-| `Ctrl+D` | 再制 | `Delete` | 删除 |
-| `Ctrl+A` | 全选 | `Ctrl+C/V` | 复制 / 粘贴 |
-| `Ctrl+S` | 保存工程 | `Ctrl+O` | 打开工程 |
-| `Shift+1` | 适应窗口 | `Ctrl+0` | 实际大小 |
-| `Ctrl+'` | 网格 | `Ctrl+Shift+O` | 洋葱皮 |
-| `?` / `F1` | 关于与快捷键 | `Esc` | 取消当前操作 |
-
-鼠标：中键拖动或按住空格平移 · `Ctrl+滚轮` 以光标为中心缩放 · 空画布拖动框选 · `Shift+点击` 加选。
-
----
-
-## 后端
-
-### 渲染链
-
-按顺序尝试，逐级回退：
-
-1. **无头浏览器**（Chrome / Edge / Firefox）—— 最高保真：真实字体、CJK、完整 SVG
-2. **原生 Rust 引擎** —— 无需浏览器，几何 / 变换 / 渐变在 Python 侧共享
-3. **纯 Python 光栅器** —— 零依赖兜底，永远可用
-
-### CLI
-
-| 命令 | 说明 |
+| 格式 | 行为与条件 |
 | --- | --- |
-| `svgen info` | 操作系统、架构、文件系统模式、工具可用性 |
-| `svgen engines` | 渲染链、可用格式、引擎路径 |
-| `svgen validate <file.svg>` | 解析并输出 SMIL 动画时间轴 |
-| `svgen render <file.svg> [-f FORMAT]` | 渲染为 `png/jpg/bmp/webp/gif/mp4/webm`，输入 `-` 表示 stdin |
-| `svgen serve [--port] [--host] [--static] [--open]` | 启动 HTTP API + 前端 |
-| `svgen logs on\|off` | 持久化日志开关 |
-| `svgen build-rs [--debug]` | 编译原生 Rust 引擎 |
+| SVG | 浏览器本地生成静态或 SMIL 动画 SVG。外部设备需有对应字体。 |
+| PNG | 支持透明。本地 PNG 快照与保存 SVG 在已加载的编辑器断开后仍可用。 |
+| PNG 序列 | 选 PNG → 帧下拉框 → PNG 序列 · ZIP。`frame-000001.png` 起连续编号，`sequence.json` 记录尺寸、帧率和数量；逐帧编码，无需 FFmpeg 或 Pillow，压缩包上限 128 MiB。 |
+| BMP / JPG / WebP | BMP 使用标准库；JPG 和 WebP 需要 Pillow。BMP、JPG 不保留透明，面板默认以白色填充透明背景。 |
+| GIF | 纯 Python 或可选 Rust，透明只有一级。最多 50 fps，延时按累计百分秒分配。终端播放器的最低帧延时可能影响观感。 |
+| MP4 / WebM | 需 FFmpeg 的 libx264 / libvpx-vp9，静音、无透明通道，宽高向上补到偶数，CRF 越小质量越高。 |
 
-渲染参数：`--width`、`--height`、`--duration`、`--fps`、`--background`、
-`--engine auto|chrome|firefox|rust|raster`、`--quality`、`-o/--output`。
+**运行环境。** Python 3.9+，现代浏览器。无需 Node、npm、Rust 或 Pillow 即可启动。可选：在虚拟环境中 `python3 -m pip install Pillow`；按系统安装 FFmpeg、Chrome/Chromium 或 Firefox；用 Rust 1.88+ 和 Cargo 执行 `python3 backend/svgen.py build-rs`。运行时不下载依赖。换版后请重编旧原生库，当前绘制协议为 v3。
 
-### HTTP API
+自动引擎优先为静帧选浏览器；只含支持图形的动画可优先走 Rust，其他情形按可用性回退。手动指定不可用的引擎会报错，不会冒充成功。原生和 Python 光栅器不是完整 SVG 浏览器，内置 ASCII 点阵不适合排版；非 ASCII 文本请用随附字体与浏览器引擎，或选择本地 PNG / SVG。Firefox 截图铺白底，透明输出选 Chrome 或本地 PNG。SVG **导入**侧重可编辑的基础几何，不恢复外部 SMIL 时间轴；外部样式、图像、图案、蒙版、滤镜、裁剪以及独立径向焦点不能保证还原，导入后检查提示和画面。往返编辑请用工程文件。
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| GET | `/api/health` | 心跳（前端在线探测） |
-| GET | `/api/info` | 平台、能力、渲染链、限制 |
-| GET | `/api/engines` | 引擎报告 |
-| GET/POST | `/api/logs` | 读取 / 切换日志 |
-| POST | `/api/validate` | 校验 SVG，返回动画时间轴与提示 |
-| POST | `/api/render` | 同步渲染，返回字节 |
-| POST | `/api/export` | 同步渲染，带下载文件名 |
-| POST | `/api/jobs` | **异步渲染任务** → `{id}` |
-| GET | `/api/jobs` | 最近任务列表 |
-| GET | `/api/jobs/<id>` | 任务状态与进度 |
-| GET | `/api/jobs/<id>/events` | **SSE 进度流** |
-| GET | `/api/jobs/<id>/result` | 取回结果字节 |
-| DELETE | `/api/jobs/<id>` | 取消任务 |
-| GET | `/` | 工作室前端 |
+**边界。** 工程输入及 HTTP 请求上限 32 MiB，最多 2 万层、40 万几何点；画板单边上限 2 万。渲染单边 1–8192 px、总像素 ≤24 Mi、最长 600 秒、最高 120 fps。超限请缩短区间、减小尺寸或分段导出。服务默认同源，`SVGEN_ALLOWED_ORIGIN` 可额外指定一个可信来源；此本地服务不提供身份认证。
 
-`POST /api/jobs` 请求体：
-`{ svg, format, width, height, duration, fps, background, engine, quality, name }`
+## 命令行与 HTTP
 
-```bash
-# 同步导出静帧
-curl -X POST http://localhost:8090/api/export \
-  -H 'Content-Type: application/json' \
-  -d '{"svg":"<svg xmlns=...>...</svg>","format":"png","width":800,"height":600,"name":"art"}' \
-  -o art.png
-
-# 异步导出视频并跟踪进度
-ID=$(curl -s -X POST http://localhost:8090/api/jobs \
-  -H 'Content-Type: application/json' \
-  -d @job.json | python -c "import sys,json;print(json.load(sys.stdin)['job']['id'])")
-curl -N http://localhost:8090/api/jobs/$ID/events
-curl -o out.mp4 http://localhost:8090/api/jobs/$ID/result
+```sh
+python3 backend/svgen.py info
+python3 backend/svgen.py engines
+python3 backend/svgen.py validate examples/Eclipse.svg
+python3 backend/svgen.py render examples/Eclipse.svg --engine raster --width 384 --height 216 -f png -o eclipse.png
+python3 backend/svgen.py render examples/Eclipse.svg -f zip --duration 1 --fps 12 --width 384 --height 216 -o frames.zip
+python3 backend/svgen.py render --help
 ```
 
-### 动画 → 视频的原理
+`render` 支持文件或 `-`（stdin）。`--engine` 可指定 `auto/chrome/firefox/rust/raster`；`logs on/off` 控制日志。API 使用 JSON；异步提交示例见下方。`GET /api/health`、`/api/info`、`/api/engines` 查看可用性；`GET/POST /api/logs` 管理日志。`POST /api/validate` 检查 SVG；`POST /api/render` 与 `/api/export` 同步返回字节，后者附文件名。
 
-1. 前端保存图形与关键帧（`x, y, rotation, scaleX, scaleY, opacity, strokeWidth`）。
-2. 导出时序列化为 SVG：每个变换分量一个 `<g>`，每个分量一个 `<animateTransform>`，
-   并用 `data-svgen-parent` 明确指向要驱动的分组。
-3. **插值在前端完成**：按导出帧率均匀采样，把真实缓动曲线烘进 `values` 列表。
-   因此 Chrome、Firefox、Rust、Python 四个引擎看到的运动完全一致 —— 它们都不需要理解 `keySplines`。
-4. 后端逐帧**烘焙**：采样每个动画、写入目标属性、剥离 `<animate>` 节点，得到静态 SVG。
-5. 帧被光栅化并流式送入 ffmpeg（`mp4` / `webm`）或 GIF 编码器。
-
----
-
-## 测试
-
-```bash
-cd backend
-python tests/test_pipeline.py          # 34 项后端检查（烘焙、引擎、格式、边界、回归）
-python tests/test_pipeline.py --fast   # 跳过较慢的视频渲染
-python tests/test_studio_ui.py         # 真实浏览器端到端（需 playwright + 已启动的服务器）
-
-node frontend/tests/units.mjs          # 38 项前端纯函数单元测试（不需要浏览器）
+```sh
+BASE=http://127.0.0.1:8090
+ID=$(python3 -c 'import json;print(json.dumps({"svg":open("examples/Eclipse.svg",encoding="utf8").read(),"format":"gif","engine":"raster","width":160,"height":90,"duration":1,"fps":8}))' |
+  curl -fsS -H 'Content-Type: application/json' --data-binary @- "$BASE/api/jobs" |
+  python3 -c 'import sys,json;print(json.load(sys.stdin)["job"]["id"])')
+curl -fsSN "$BASE/api/jobs/$ID/events"
+curl -fsS "$BASE/api/jobs/$ID/result" -o eclipse.gif
 ```
 
-三层各有分工，缺一层就会漏 bug：
+`GET /api/jobs` 列表，`GET /api/jobs/<id>?summary=1` 轻量进度，`DELETE /api/jobs/<id>` 取消。断流时客户端回退轮询。失败或取消后可从任务详情的 `job.request` 重提；下载只接受已完成结果。服务同一进程内最多 4 个工作线程、64 个活跃任务，所有可重试 SVG 负载共享 128 MiB，成品共享 512 MiB。最多保留 30 分钟，压力下较旧终态任务可提前淘汰。前端仅保留任务 ID，刷新后可恢复服务仍持有的任务，服务退出后不可恢复。
 
-- **单元测试**（`frontend/tests/units.mjs`）秒级跑完，定位到具体函数。缩放的几何、
-  贝塞尔求解、路径解析、颜色转换都在这里验。
-- **端到端**（`test_studio_ui.py`）用**真实鼠标事件**驱动：画图、打关键帧、拖缩放柄、
-  在右键菜单里点复制/再制/删除、导出 PNG/GIF/SVG。它断言**画布像素**和
-  **浏览器控制台零报错**。
-- **后端**（`test_pipeline.py`）覆盖烘焙、各引擎一致性、格式与输入校验。
+## 键盘
 
-三个真实教训，都变成了回归测试：只数元素不数像素，会漏掉"笔画画到画布外三万里"；
-用 `element.click()` 而不是真鼠标，会漏掉"幽灵监听器在 mouseup 前关掉菜单"；
-手搓测试数据而不是走真实构造函数，会漏掉"工具少传了一个字段"。
+下表来自 [统一快捷键定义](frontend/js/core/shortcuts.js)。浏览器可能保留部分组合键，请使用相应菜单或面板入口。`Ctrl+Y` 可重做，`Backspace` 可删除，`F1` 帮助，`F3` 搜索图层。输入框、中文输入法及弹窗优先处理自己的按键；支持的组合可用 `Cmd` 代替 `Ctrl`。
 
-覆盖到的关键回归：SMIL 烘焙真的在动、`fill="remove"` 之后恢复原值、
-有限 `repeatCount` 会循环、透明度是渐变而不是硬切、
-不透明背景不再抹掉画面、`stroke-dasharray` 不再死循环、
-Rust 与 Python 在抗锯齿边缘逐像素一致、超大画布返回错误而不是崩进程、
-NaN 坐标不会打死引擎。
+<!-- shortcuts:start -->
 
----
+### 创作工作台
+
+按键 | 操作 | 按键 | 操作
+--- | --- | --- | ---
+`Ctrl+K` | 快速命令 | `Shift+K` | 自定义数字键
+`Shift+S` | 图形库 | `Shift+T` | 可编辑模板
+`Shift+C` | 快速配色 | `Shift+I` | 批量换色
+`Shift+U` | 我的部件 | `Shift+D` | 阵列复制
+`Shift+R` | 标尺与参考线 | `Shift+F` | 逐帧曝光表
+`Shift+W` | 补间与帧段 | `Shift+O` | 洋葱皮与运动路径
+`F8` | 图形元件库 | `F5` | 插入一帧
+`Shift+F5` | 移除一帧 | `F6` | 插入姿势关键帧
+`Shift+F6` | 清除曝光标记 | `F7` | 插入空白关键帧
+`Shift+M` | 动效工作室 | `M` | 时间标记
+`Shift+H` | 编辑历史 | `Shift+E` | 分镜与精灵图集
+`Ctrl+Alt+C` | 复制图层样式 | `Ctrl+Alt+V` | 粘贴图层样式
+`Ctrl+Shift+E` | 导出选区 SVG |  |
+
+### 工具
+
+按键 | 操作 | 按键 | 操作
+--- | --- | --- | ---
+`V` | 选择 | `H` | 平移
+`I` | 取色 | `P` | 自由绘制
+`B` | 曲线 | `T` | 文字
+`R` | 矩形 | `U` | 圆角矩形
+`O` | 椭圆 | `L` | 直线
+`A` | 箭头 | `G` | 多边形
+`S` | 星形 | `Enter` | 居中放置图形或文字
+`X` | 交换填充与描边 | `Shift+B` | 填充画布
+
+### 编辑
+
+按键 | 操作 | 按键 | 操作
+--- | --- | --- | ---
+`Ctrl+P` | 工程与视图菜单 | `Ctrl+F` | 搜索图层
+`Ctrl+N` | 新建 | `Ctrl+O` | 打开工程或 SVG…
+`Ctrl+Shift+O` | 导入 SVG… | `Ctrl+S` | 保存工程
+`Ctrl+Shift+S` | 另存为… | `Ctrl+E` | 导出
+`Ctrl+Z` | 撤销 | `Ctrl+Shift+Z` | 重做
+`Ctrl+C` | 复制 | `Ctrl+V` | 粘贴
+`Ctrl+D` | 再制 | `Ctrl+A` | 全选
+`Delete` | 删除 | `Ctrl+G` | 编组
+`Ctrl+Shift+G` | 解组 |  |
+
+### 播放
+
+按键 | 操作 | 按键 | 操作
+--- | --- | --- | ---
+`Space` | 播放 | `Home` | 回到开头
+`End` | 跳到结尾 | `[` | 上一个关键帧
+`]` | 下一个关键帧 | `,` | 上一帧
+`.` | 下一帧 | `K` | 在播放头添加关键帧
+`Ctrl+L` | 循环播放 |  |
+
+### 视图
+
+按键 | 操作 | 按键 | 操作
+--- | --- | --- | ---
+`Shift+1` | 适应窗口 | `Shift+2` | 聚焦选中对象
+`Ctrl+0` | 实际大小 | `Ctrl++` | 放大
+`Ctrl+-` | 缩小 | `Ctrl+'` | 显示网格
+`Alt+O` | 洋葱皮 | `F` | 专注模式
+`?` | 快捷键 |  |
+
+<!-- shortcuts:end -->
+
+## 测试与性能复现
+
+本轮新增回归已接入下方原测试入口。若要单测多选查找，将上一轮源码 ZIP 解压到项目外，运行 `node frontend/tests/bench-selection.mjs ../previous/Svgen .`。每次计时后检查逆序选择的对象顺序，不需要网络与浏览器。浏览器用例使用 Playwright 与 Chromium；Pillow、FFmpeg / ffprobe 可启用额外像素和视频校验。详见[动画手册](docs/FILM.md#中文) · [本轮验收](docs/R3-ACCEPTANCE-zh.md) · [第二轮记录](docs/R2-ACCEPTANCE-zh.md)。
+
+```sh
+node frontend/tests/units.mjs
+python3 backend/tests/test_pipeline.py --fast
+cargo test --locked --manifest-path backend/rust/svgen_rs/Cargo.toml
+python3 backend/svgen.py build-rs
+python3 backend/tests/test_pipeline.py
+
+# 1
+python3 backend/svgen.py serve --host 127.0.0.1 --port 8090
+# 2
+SVGEN_URL=http://127.0.0.1:8090 python3 backend/tests/test_studio_ui.py
+python3 backend/tests/bench_studio.py samples.json
+python3 backend/tests/bench_stream.py > memory.json
+node frontend/tests/shortcuts.mjs --write
+```
+
+浏览器测试另需 Python Playwright、配套 Chromium 与 Pillow；完整媒体验证还需 FFmpeg、ffprobe、Chrome/Chromium 和编译好的 Rust 库。性能脚本使用 Linux 的 `resource`。详见 [验收记录与边界](docs/ACCEPTANCE-zh.md)。
 
 ## HarmonyOS Sans 字体合规
 
@@ -307,29 +217,6 @@ frontend/fonts/Huawei_HarmonyOS_Sans_License.txt  （与官方协议文本一致
 *HarmonyOS 是华为终端有限公司的商标。*
 
 ---
-
-## 性能基准
-
-原生引擎承担真正的热点：扫描线多边形填充、渐变采样、alpha 混合、
-超采样降采样，以及 GIF 编码（中位切分量化 + LZW）。
-
-| 负载 | 纯 Python | Rust 引擎 | 加速比 |
-| --- | --- | --- | --- |
-| 静帧 PNG 800×600（渐变 + 30 圆 + 路径） | 3.94 s | 0.047 s | **83×** |
-| 视频 24 fps × 1 s @ 640×360 | 54.91 s | 0.752 s | **73×** |
-| 动画 GIF 320×240 × 12 帧 | 不可用 | 0.023 s | **>18000×** |
-
-几何提取与 SMIL 烘焙每帧约 10 ms / 5 ms，可以忽略，因此留在 Python 侧。
-
----
-
-## 已知限制
-
-- 内置的 Python / Rust 光栅器使用 7×7 点阵字体渲染文本：
-  ASCII 可用，**CJK 会变成空白**。需要中文文本请使用浏览器引擎（默认 `auto` 会优先选它）。
-- 这两个引擎目前也不支持跨子路径的镂空（evenodd 洞）、`clip-path`、`mask`、`<image>`。
-- 渐变在导入时以端点平均色近似（前端模型目前只存纯色填充）。
-- 路径上的描边虚线长度按缓冲空间计算，视觉上约为标称值的 `1/SUPERSAMPLE`。
 
 ## 许可
 

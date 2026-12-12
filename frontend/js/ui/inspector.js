@@ -1,3 +1,5 @@
+import { shortcutsPanel,figurePanel,actionsPanel } from "./kit.js";
+import { keys as bindings } from "../core/shortcuts.js";
 /**
  * Inspector: geometry, appearance, text, animation and arrange controls for the
  * current selection (one element or many).
@@ -21,9 +23,10 @@ import {
 } from "./controls.js";
 import { h, attachTooltip, menu } from "./shell.js";
 import { icon } from "./icons.js";
-import { t } from "../i18n/index.js";
-import { ANIMATABLE, FONT_FAMILIES, measureText, FONT_STACK } from "../core/elements.js";
-import { keyAt, isAnimated } from "../core/anim.js";
+import { vectorPanel } from "./vector-panel.js";
+import { t,bi } from "../i18n/index.js";
+import { ANIMATABLE, applySize, FONT_FAMILIES, measureText, FONT_STACK } from "../core/elements.js";
+import { keyAt, isAnimated, putKey } from "../core/anim.js";
 import { propColorOrNull } from "./palette.js";
 import { clamp } from "../core/util.js";
 
@@ -35,10 +38,15 @@ export class Inspector {
     root.appendChild(this.el);
     this.controls = {};
     this.signature = "";
-    this.build();
+    this.refresh();
     app.on("selection", () => this.refresh());
-    app.on("change", () => this.refresh());
+    app.on("change", event => {
+      if (event.kind==="restore" || event.kind==="cancel") this.signature="";
+      this.refresh();
+    });
+    app.on("edit-mode", () => this.refresh());
     app.on("time", () => this.syncTimeDependent());
+    app.on("live", () => {if(this.el.isConnected)this.sync();});
   }
 
   get scene() {
@@ -55,7 +63,10 @@ export class Inspector {
 
   refresh() {
     const sel = this.selected();
-    const sig = sel.length === 0 ? "empty" : sel.length > 1 ? "multi" : shapeSignature(sel[0]);
+    const edit=this.app.tools.editor;
+    edit.active();
+    const sig = sel.length === 0 ? "empty" : sel.length > 1 ? "multi"+sel.map(el=>[el.id,el.group,el.locked]).join() :
+      [shapeSignature(sel[0]),edit.mode,edit.channel,edit.stop,edit.contour,edit.index].join("|");
     if (sig !== this.signature) {
       this.signature = sig;
       this.build();
@@ -70,12 +81,13 @@ export class Inspector {
     const app = this.app;
     const doc = this.doc;
 
-    this.el.appendChild(
-      h("div", { class: "empty" }, [
-        h("span", { html: icon("cursor", 22) }),
-        h("div", { text: t("insp.empty") }),
-        h("div", { text: t("insp.emptyHint") }),
-      ])
+    this.controls.overview=h("strong");
+    this.controls.sceneMeta=h("small");
+    this.el.append(
+      h("div",{class:"studio-summary"},[
+        h("div",{class:"studio-heading"},[this.controls.overview,this.controls.sceneMeta]),
+        shortcutsPanel(app,false),
+      ]),
     );
 
     /* ---- canvas fill ---- */
@@ -83,8 +95,9 @@ export class Inspector {
     const bg = colorField({
       value: doc.canvas.background,
       label: t("doc.fill"),
-      onInput: (v) => app.setCanvasBackground(v),
-      onCommit: () => {},
+      onInput: v => this.scene.live(d => {d.canvas.background = v;}),
+      onCommit: () => this.scene.commit("canvas-background"),
+      onCancel: () => this.scene.cancel(),
     });
     fillSec.body.appendChild(row(t("doc.fill"), [bg.el]));
     this.controls.canvasBg = bg;
@@ -93,7 +106,7 @@ export class Inspector {
       h("span", { html: icon("palette", 14) }),
       h("span", { text: t("doc.pickBackground") }),
     ]);
-    attachTooltip(fillBtn, t("doc.pickBackground"), "Shift+B");
+    attachTooltip(fillBtn, t("doc.pickBackground"), bindings["doc.pickBackground"]);
     fillBtn.addEventListener("click", () => {
       app.fillCanvas();
       this.refresh();
@@ -182,6 +195,9 @@ export class Inspector {
       },
     });
     gridSec.body.appendChild(h("div", { class: "row" }, [this.controls.showGrid.el, this.controls.snap.el]));
+    this.controls.guides = toggle({checked:doc.guides,label:bi("智能对齐参考线","Smart guides"),
+      onChange:value=>app.scene.mutate("guides",d=>{d.guides=value;})});
+    gridSec.body.append(this.controls.guides.el);
     this.controls.gridStep = numberField({
       value: doc.grid,
       min: 1,
@@ -245,6 +261,7 @@ export class Inspector {
       return;
     }
 
+    this.el.append(shortcutsPanel(this.app,true));
     if (sel.length > 1) {
       this.el.appendChild(
         h("div", { class: "empty" }, [
@@ -254,13 +271,31 @@ export class Inspector {
       );
     } else {
       this._buildName(sel[0]);
+      if(sel[0].figure && !sel[0].locked&&sel[0].visible&&this.app.tools.editor.mode!=="nodes")this.el.append(figurePanel(this.app,sel[0]));
+      this.el.append(vectorPanel(this.app,sel[0]));
     }
 
+    if(sel.length>1 || sel[0].group) {
+      const group=section(bi("组织","Organize"));
+      const action=(key,text,fn)=>h("button",{class:"btn outline",type:"button",dataset:{action:key},text,onclick:fn});
+      group.body.className="vector-fields";
+      if(sel[0].group) group.body.append(h("small",{text:sel[0].groupName+" · "+bi("双击或 Ctrl 单击选组内图层","Double-click or Ctrl-click to select inside")}));
+      group.body.append(h("div",{class:"vector-line"},[
+        sel.length>1 && action("group",bi("成组","Group"),()=>this.app.groupSelection()),
+        sel.some(e=>e.group) && action("ungroup",bi("解组","Ungroup"),()=>this.app.groupSelection(true))
+      ]));
+      if(sel.length>=3) group.body.append(h("div",{class:"vector-line"},[
+        action("space-x",bi("水平等距","Space X"),()=>this.app.distribute("x")),
+        action("space-y",bi("垂直等距","Space Y"),()=>this.app.distribute("y"))
+      ]));
+      this.el.append(group.el);
+    }
     this._buildTransform();
     this._buildAppearance();
+    this.el.append(actionsPanel(this.app));
     if (sel.length === 1 && sel[0].type === "text") this._buildText(sel[0]);
     if (sel.length === 1 && (sel[0].type === "polygon" || sel[0].type === "star")) this._buildShape(sel[0]);
-    if (sel.length === 1 && sel[0].type === "path") this._buildPath(sel[0]);
+    if (sel.length === 1 && sel[0].type === "path" && !sel[0].contours) this._buildPath(sel[0]);
     this._buildArrange();
     if (sel.length === 1) this._buildAnimation(sel[0]);
 
@@ -325,8 +360,8 @@ export class Inspector {
     body.appendChild(op.wrap);
 
     if (!multi) {
-      const sx = this._numRow(t("insp.scaleX"), "scaleX", { step: 0.02, min: 0.02, max: 20 });
-      const sy = this._numRow(t("insp.scaleY"), "scaleY", { step: 0.02, min: 0.02, max: 20 });
+      const sx = this._numRow(t("insp.scaleX"), "scaleX", { step: 0.02, min: -20, max: 20 });
+      const sy = this._numRow(t("insp.scaleY"), "scaleY", { step: 0.02, min: -20, max: 20 });
       body.appendChild(h("div", { class: "grid2" }, [sx.wrap, sy.wrap]));
     }
 
@@ -340,20 +375,24 @@ export class Inspector {
     const fill = colorField({
       value: el.fill,
       label: t("tool.fill"),
-      onInput: (v) => this._apply({ fill: v }, "style"),
-      onCommit: (v) => {
-        this.app.setFill(v);
-        this.app.markDirty();
+      onInput: (v) => this._apply({ fill: v, gradient:null }, "style",{live:true}),
+      onCommit: v => {
+        this.app.paint.fill = v;
+        this.app.rail.syncPaint();
+        this.scene.commit("style");
       },
+      onCancel: () => this.scene.cancel(),
     });
     const stroke = colorField({
       value: el.stroke,
       label: t("tool.stroke"),
-      onInput: (v) => this._apply({ stroke: v }, "style"),
-      onCommit: (v) => {
-        this.app.setStroke(v);
-        this.app.markDirty();
+      onInput: (v) => this._apply({ stroke: v, strokeGradient:null }, "style",{live:true}),
+      onCommit: v => {
+        this.app.paint.stroke = v;
+        this.app.rail.syncPaint();
+        this.scene.commit("style");
       },
+      onCancel: () => this.scene.cancel(),
     });
 
     body.appendChild(row(t("tool.fill"), [fill.el]));
@@ -367,6 +406,11 @@ export class Inspector {
       sliderMax: 60,
     });
     body.appendChild(width.wrap);
+    if (el.dashArray?.length || el.dash > 0 || el.keys.dashOffset?.length) {
+      body.appendChild(this._numRow(t("prop.dashOffset"), "dashOffset", {
+        step:1,min:-1e7,max:1e7
+      }).wrap);
+    }
 
     const cap = selectField({
       value: el.strokeCap,
@@ -404,10 +448,10 @@ export class Inspector {
       rows: 3,
       onInput: (v) => this._apply({ text: v }, "text", { live: true }),
       onCommit: (v) => {
-        this.scene.updateElement(el.id, { text: v }, { label: "text" });
+        // Text and its measured box must undo together.
         // keep the box in sync with the glyphs
         const m = measureText(v, el.fontSize, el.fontWeight, FONT_STACK);
-        this.scene.updateElement(el.id, { w: m.width, h: m.height }, { label: "text" });
+        this.scene.updateElement(el.id, { text:v, w: m.width, h: m.height }, { label: "text" });
         this.app.markDirty();
       },
     });
@@ -491,12 +535,12 @@ export class Inspector {
     body.appendChild(order);
 
     const alignRow = h("div", { class: "align-row" }, [
-      iconButton("alignLeft", "Align left", () => this.app.alignSelection("left")),
-      iconButton("alignCenterH", "Align centres", () => this.app.alignSelection("center")),
-      iconButton("alignRight", "Align right", () => this.app.alignSelection("right")),
-      iconButton("alignTop", "Align top", () => this.app.alignSelection("top")),
-      iconButton("alignMiddleV", "Align middles", () => this.app.alignSelection("middle")),
-      iconButton("alignBottom", "Align bottom", () => this.app.alignSelection("bottom")),
+      iconButton("alignLeft", t("align.left"), () => this.app.alignSelection("left")),
+      iconButton("alignCenterH", t("align.center"), () => this.app.alignSelection("center")),
+      iconButton("alignRight", t("align.right"), () => this.app.alignSelection("right")),
+      iconButton("alignTop", t("align.top"), () => this.app.alignSelection("top")),
+      iconButton("alignMiddleV", t("align.middle"), () => this.app.alignSelection("middle")),
+      iconButton("alignBottom", t("align.bottom"), () => this.app.alignSelection("bottom")),
     ]);
     body.appendChild(h("div", { class: "sec-head" }, [h("span", { class: "micro", text: t("insp.align") })]));
     body.appendChild(alignRow);
@@ -550,7 +594,37 @@ export class Inspector {
 
   _numRow(label, prop, opts = {}) {
     const app = this.app;
-    const withKeys = opts.withKeys !== false;
+    const withKeys = opts.withKeys !== false && ANIMATABLE.includes(prop) && this.selected().length === 1;
+    const change = (v, live) => {
+      const fn = () => {
+        for (const el of this.selected()) {
+          if (el.locked) continue;
+          if (prop === "w" || prop === "h") {
+            applySize(el, prop === "w" ? v : el.w, prop === "h" ? v : el.h);
+          } else if (ANIMATABLE.includes(prop) && el.keys[prop]?.length) {
+            putKey(el.keys[prop], this.doc.time, v);
+          } else {
+            el[prop] = prop === "sides" ? Math.round(v) : v;
+          }
+          el._rev = (el._rev || 0) + 1;
+        }
+      };
+      if (live) {
+        this._dragging = true;
+        this.scene.live(fn);
+      } else if (this._dragging) {
+        this._dragging = false;
+        this.scene.commit("prop:" + prop);
+      } else this.scene.mutate("prop:" + prop, fn);
+    };
+    const handlers = {
+      onInput: (v) => change(v, true),
+      onCommit: (v) => change(v, false),
+      onCancel: () => {
+        if (this._dragging) this.scene.cancel();
+        this._dragging = false;
+      },
+    };
 
     const field = numberField({
       value: 0,
@@ -558,24 +632,11 @@ export class Inspector {
       max: opts.max ?? 1e6,
       step: opts.step ?? 1,
       precision: opts.precision ?? 2,
-      onInput: (v, { live }) => {
-        if (live) {
-          if (!this._dragging) {
-            this._dragging = true;
-            this.scene.live();
-          }
-          this._apply({ [prop]: v }, "prop", { live: true });
-        } else {
-          this._apply({ [prop]: v }, "prop");
-        }
-      },
-      onCommit: (v) => {
-        this._apply({ [prop]: v }, "prop");
-        this._dragging = false;
-        this.app.markDirty();
-      },
+      title: label,
+      ...handlers,
     });
-
+    field.el.dataset.prop = prop;
+    field.input.setAttribute("aria-label", label);
     const ctl = [field.el];
     if (opts.withSlider) {
       const s = slider({
@@ -583,19 +644,9 @@ export class Inspector {
         min: opts.min ?? 0,
         max: opts.sliderMax ?? opts.max ?? 1,
         step: opts.step ?? 0.01,
-        onInput: (v) => {
-          if (!this._dragging) {
-            this._dragging = true;
-            this.scene.live();
-          }
-          this._apply({ [prop]: v }, "prop", { live: true });
-        },
-        onCommit: (v) => {
-          this._apply({ [prop]: v }, "prop");
-          this._dragging = false;
-          this.app.markDirty();
-        },
+        ...handlers,
       });
+      s.el.setAttribute("aria-label", label);
       ctl.push(s.el);
       this.controls[`${prop}Slider`] = s;
     }
@@ -612,6 +663,7 @@ export class Inspector {
           this.sync();
         },
       });
+      kf.el.dataset.key = prop;
       ctl.push(kf.el);
       this.controls[`${prop}Key`] = kf;
     }
@@ -627,7 +679,16 @@ export class Inspector {
   /* ------------------------------------------------------------ sync */
 
   syncTimeDependent() {
-    this.sync();
+    if(!this.el.isConnected || this.doc.selection.length!==1)return;
+    const el=this.scene.primary();
+    if(!el || !isAnimated(el.keys))return;
+    const resolved=this.app.stage.renderer.resolve(el,this.doc.time);
+    for(const prop in el.keys){
+      if(!el.keys[prop]?.length)continue;
+      this.controls[prop]?._sync?.(resolved[prop]);
+      this.controls[prop+"Slider"]?._sync?.(resolved[prop]);
+      this.controls[prop+"Key"]?.set({animated:true,onKey:!!keyAt(el.keys[prop],this.doc.time)});
+    }
   }
 
   sync() {
@@ -640,7 +701,7 @@ export class Inspector {
     const t0 = this.doc.time;
     const resolved = el ? this.app.stage.renderer.resolve(el, t0) : sel[0];
 
-    for (const prop of ["x", "y", "w", "h", "rotation", "scaleX", "scaleY", "opacity", "strokeWidth", "fontSize", "sides", "innerRatio"]) {
+    for (const prop of ["x", "y", "w", "h", "rotation", "scaleX", "scaleY", "opacity", "strokeWidth", "dashOffset", "fontSize", "sides", "innerRatio"]) {
       const field = this.controls[prop];
       if (!field) continue;
       let value;
@@ -680,6 +741,8 @@ export class Inspector {
   syncDocument() {
     const doc = this.doc;
     const c = this.controls;
+    if(c.overview)c.overview.textContent=bi("画板","Artboard")+"  "+doc.canvas.width+" × "+doc.canvas.height;
+    if(c.sceneMeta)c.sceneMeta.textContent=doc.elements.length+bi(" 图层",doc.elements.length===1?" layer":" layers")+"   /   "+doc.canvas.duration+" s   /   "+doc.canvas.fps+" fps";
     c.canvasBg?._sync(doc.canvas.background);
     c.canvasW?._sync(doc.canvas.width);
     c.canvasH?._sync(doc.canvas.height);
@@ -688,6 +751,7 @@ export class Inspector {
     c.duration?._sync(doc.canvas.duration);
     c.showGrid?._sync(!!doc.showGrid);
     c.snap?._sync(!!doc.snap);
+    c.guides?._sync(!!doc.guides);
   }
 }
 
@@ -712,7 +776,9 @@ function shapeSignature(el) {
     el.id,
     el.type,
     controlProps.map((p) => String(el[p])).join(","),
-    Object.keys(el.keys).sort().join("+"),
+    Object.keys(el.keys).sort().map(p=>p+":"+el.keys[p].length).join("+"),
+    el.locked,el.visible,el.group,el._geometry,el.fillRule,!!el.contours,el.figure?.kind,
+    JSON.stringify([el.gradient,el.strokeGradient]),
   ].join("|");
 }
 

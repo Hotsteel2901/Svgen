@@ -6,7 +6,7 @@
  * `e` describes how the segment *leaving* this key interpolates toward the next.
  */
 
-export const EASINGS = ["linear", "hold", "in", "out", "inout", "bezier"];
+export const EASINGS = ["linear", "hold", "in", "out", "inout", "sine", "soft", "snap", "back", "bounce", "elastic", "snapIn", "backIn", "bounceIn", "elasticIn", "bezier"];
 
 export const EASING_LABEL = {
   linear: "Linear",
@@ -14,6 +14,8 @@ export const EASING_LABEL = {
   in: "Ease In",
   out: "Ease Out",
   inout: "Ease In-Out",
+  sine:"Sine",soft:"Smooth",snap:"Snap",back:"Overshoot",bounce:"Bounce",elastic:"Elastic",
+  snapIn:"Snap In", backIn:"Anticipate", bounceIn:"Bounce In", elasticIn:"Elastic In",
   bezier: "Custom",
 };
 
@@ -41,6 +43,7 @@ function bezSolve(t, a1, a2) {
     const dx = 3 * bezA(a1, a2) * x2 + 2 * bezB(a1, a2) * x + bezC(a1);
     if (Math.abs(dx) < 1e-7) break;
     x -= d / dx;
+    if (x < 0 || x > 1) break;
   }
   let lo = 0;
   let hi = 1;
@@ -65,6 +68,12 @@ export function cubicBezier(p, x1, y1, x2, y2) {
   return bezA(y1, y2) * t2 * t + bezB(y1, y2) * t2 + bezC(y1) * t;
 }
 
+export function mirroredEase(ease) {
+  const pairs = {in:"out",out:"in",snap:"snapIn",back:"backIn",bounce:"bounceIn",elastic:"elasticIn",
+    snapIn:"snap",backIn:"back",bounceIn:"bounce",elasticIn:"elastic"};
+  return Object.hasOwn(pairs,ease)?pairs[ease]:ease;
+}
+
 export function easeProgress(p, ease = "linear", bez) {
   switch (ease) {
     case "hold":
@@ -75,6 +84,19 @@ export function easeProgress(p, ease = "linear", bez) {
       return 1 - (1 - p) * (1 - p);
     case "inout":
       return p < 0.5 ? 2 * p * p : 1 - ((-2 * p + 2) ** 2) / 2;
+    case "snapIn": case "backIn": case "bounceIn": case "elasticIn":
+      return 1-easeProgress(1-p,mirroredEase(ease));
+    case "sine": return (1-Math.cos(Math.PI*p))/2;
+    case "soft": return p*p*(3-2*p);
+    case "snap": return 1-(1-p)**5;
+    case "back": return 1+2.70158*(p-1)**3+1.70158*(p-1)**2;
+    case "bounce": {
+      if(p<1/2.75)return 7.5625*p*p;
+      if(p<2/2.75)return 7.5625*(p-1.5/2.75)**2+.75;
+      if(p<2.5/2.75)return 7.5625*(p-2.25/2.75)**2+.9375;
+      return 7.5625*(p-2.625/2.75)**2+.984375;
+    }
+    case "elastic": return p<=0?0:p>=1?1:1-2**(-10*p)*Math.cos(6*Math.PI*p);
     case "bezier": {
       const b = bez || [0.4, 0, 0.2, 1];
       return cubicBezier(p, b[0], b[1], b[2], b[3]);
@@ -103,7 +125,7 @@ export function sorted(keys) {
 export function sampleTrack(keys, t, fallback) {
   if (!keys || keys.length === 0) return fallback;
   if (keys.length === 1) return keys[0].v;
-  const list = sorted(keys);
+  const list = keys; // sorted on insertion, migration and committed edits
   if (t <= list[0].t) return list[0].v;
   const last = list[list.length - 1];
   if (t >= last.t) return last.v;
@@ -165,9 +187,9 @@ export function keyAt(keys, t, eps = 1e-4) {
 export function keyTimes(keysByProp) {
   const set = new Set();
   for (const prop of Object.keys(keysByProp || {})) {
-    for (const k of keysByProp[prop]) set.add(Math.round(k.t * 1000));
+    for (const k of keysByProp[prop]) set.add(Math.round(k.t * 1e6));
   }
-  return Array.from(set).map((ms) => ms / 1000).sort((a, b) => a - b);
+  return Array.from(set).map((us) => us / 1e6).sort((a, b) => a - b);
 }
 
 export function nextKeyTime(keysByProp, t) {

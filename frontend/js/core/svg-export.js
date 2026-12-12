@@ -1,3 +1,5 @@
+import { exposed } from "./exposure.js";
+import { gradientDefinition } from "./gradient.js";
 /**
  * Scene → SVG.
  *
@@ -16,44 +18,56 @@
  * keySplines — they only ever linearly interpolate between our samples.
  */
 
-import { sampleTrack, isAnimated } from "./anim.js";
-import { familyCss, measureText, pathData } from "./elements.js";
+import { sampleTrack } from "./anim.js";
+import { ANIMATABLE, familyCss, measureText, pathData } from "./elements.js";
 import { escapeXML, num, clamp } from "./util.js";
-import { toHex } from "./color.js";
 
 /** How many samples per animated component. Matches the video frame count
  *  when exporting video so baked frames land exactly on our samples. */
 export function sampleCount(duration, fps, requested) {
-  if (requested) return clamp(Math.round(requested), 2, 600);
-  return clamp(Math.round((duration || 3) * (fps || 30)) + 1, 12, 600);
+  const count = requested || Math.ceil((duration || 3) * (fps || 30)) + 1;
+  return clamp(Math.round(count), 2, 72001);
 }
 
-function sampleTimes(duration, n) {
-  const out = new Array(n);
-  const span = Math.max(1e-6, duration);
-  for (let i = 0; i < n; i++) out[i] = (span * i) / (n - 1);
-  return out;
-}
-
-function keyTimesAttr(n) {
-  const parts = new Array(n);
-  for (let i = 0; i < n; i++) parts[i] = num(i / (n - 1), 4);
-  return parts.join(";");
+// Include both authored keys and actual video sample instants. Insert a
+// near-left limit for holds: a 2 s hold must not tween for the last frame.
+function sampleTimes(keys, props, { start = 0, duration, fps, samples }) {
+  const times = new Set([0, duration]);
+  for (let i = 1; i < samples - 1; i++) {
+    const time = fps ? i / fps : (duration * i) / (samples - 1);
+    if (time < duration) times.add(time);
+  }
+  for (const prop of props) {
+    const track = keys[prop] || [];
+    for (const [i, key] of track.entries()) {
+      const t = key.t - start;
+      if (t <= 0 || t > duration) continue;
+      times.add(t);
+      if (i && track[i - 1].e === "hold") times.add(Math.max(0, t - 1e-6));
+    }
+  }
+  return [...times].sort((a, b) => a - b);
 }
 
 /* ---------------------------------------------------------------- painters */
 
-function paintAttrs(el) {
+function paintAttrs(el, gradientId, id) {
   const attrs = [];
   const sw = el.strokeWidth;
-  attrs.push(`fill="${el.fill ? escapeXML(el.fill) : "none"}"`);
-  if (el.stroke) {
-    attrs.push(`stroke="${escapeXML(el.stroke)}"`);
-    attrs.push(`stroke-width="${num(sw)}"`);
+  attrs.push(`fill="${gradientId ? "url(#" + gradientId + ")" : el.fill ? escapeXML(el.fill) : "none"}"`);
+  if (el.fillRule === "evenodd") attrs.push('fill-rule="evenodd"');
+  if (el.fillOpacity != null && el.fillOpacity !== 1) attrs.push(`fill-opacity="${num(el.fillOpacity, 5)}"`);
+  if (el.stroke || el.strokeGradient) {
+    attrs.push(`stroke="${el.strokeGradient ? "url(#" + id + "-stroke)" : escapeXML(el.stroke)}"`);
+    attrs.push(`stroke-width="${num(Math.max(0, sw), 6)}"`);
+    if (el.strokeOpacity != null && el.strokeOpacity !== 1)
+      attrs.push(`stroke-opacity="${num(el.strokeOpacity, 5)}"`);
     if (el.strokeCap && el.strokeCap !== "butt") attrs.push(`stroke-linecap="${el.strokeCap}"`);
     if (el.strokeJoin && el.strokeJoin !== "miter") attrs.push(`stroke-linejoin="${el.strokeJoin}"`);
-    if (el.dash > 0) {
-      const d = num(sw * el.dash);
+    if (el.dashOffset) attrs.push(`stroke-dashoffset="${num(el.dashOffset, 6)}"`);
+    if (el.dashArray?.length) attrs.push(`stroke-dasharray="${el.dashArray.map((n) => num(n, 5)).join(" ")}"`);
+    else if (el.dash > 0) {
+      const d = num(sw * el.dash, 6);
       attrs.push(`stroke-dasharray="${d} ${d}"`);
     }
   } else {
@@ -66,8 +80,8 @@ function escapedText(text) {
   return escapeXML(text).replace(/\n/g, "&#10;");
 }
 
-function shapeMarkup(el) {
-  const attrs = paintAttrs(el);
+function shapeMarkup(el, id, gradientId, animations = "") {
+  const attrs = `id="${id}" ${paintAttrs(el, gradientId, id)}`;
   switch (el.type) {
     case "rect":
     case "ellipse":
@@ -76,14 +90,19 @@ function shapeMarkup(el) {
     case "line":
     case "arrow":
     case "path":
-      return `<path d="${pathData(el)}" ${attrs} />`;
+      return `<path d="${pathData(el)}" ${attrs}${el.figure ?
+        ' data-svgen-figure="'+escapeXML(JSON.stringify(el.figure))+'"' : ""}>${animations}</path>`;
     case "text": {
       const lines = String(el.text ?? "").split("\n");
-      const m = measureText(el.text, el.fontSize, el.fontWeight, familyCss(el.fontFamily));
       const lh = el.fontSize * 1.2;
-      const y0 = -m.height / 2 + lh / 2;
+      const y0 = ((1 - lines.length) * lh) / 2;
       const anchor = el.align === "left" ? "start" : el.align === "right" ? "end" : "middle";
-      const x = el.align === "left" ? -m.width / 2 : el.align === "right" ? m.width / 2 : 0;
+      // A centred run needs no browser font metrics, even in an offline SVG writer.
+      const half =
+        anchor === "middle"
+          ? 0
+          : measureText(el.text, el.fontSize, el.fontWeight, familyCss(el.fontFamily)).width / 2;
+      const x = anchor === "start" ? -half : half;
       const fam = familyCss(el.fontFamily).replace(/"/g, "'");
       const body = lines
         .map((line, i) => {
@@ -95,7 +114,7 @@ function shapeMarkup(el) {
         `<text x="${num(x)}" y="${num(y0)}" ${attrs} ` +
         `font-family="${escapeXML(fam)}" font-size="${num(el.fontSize)}" ` +
         `font-weight="${el.fontWeight}" text-anchor="${anchor}" ` +
-        `dominant-baseline="middle">${body}</text>`
+        `dominant-baseline="middle">${animations}${body}</text>`
       );
     }
     default:
@@ -105,177 +124,123 @@ function shapeMarkup(el) {
 
 /* ---------------------------------------------------------------- element */
 
-let idSeq = 0;
-
 export function elementToSVG(el, ctx) {
-  const { duration, samples } = ctx;
   if (!el.visible) return "";
-  idSeq += 1;
-  const tag = `e${idSeq}`;
-
+  const { duration, start = 0, tag = "e1", still, gradientId } = ctx;
   const keys = el.keys || {};
-  const animated = isAnimated(keys);
-  const times = animated ? sampleTimes(duration, samples) : null;
-
-  const posAnimated = animated && ((keys.x && keys.x.length) || (keys.y && keys.y.length));
-  const rotAnimated = animated && keys.rotation && keys.rotation.length;
-  const scaleAnimated = animated && ((keys.scaleX && keys.scaleX.length) || (keys.scaleY && keys.scaleY.length));
-  const opAnimated = animated && keys.opacity && keys.opacity.length;
-
-  const x0 = posAnimated ? sampleTrack(keys.x, 0, el.x) : el.x;
-  const y0 = posAnimated ? sampleTrack(keys.y, 0, el.y) : el.y;
-  const r0 = rotAnimated ? sampleTrack(keys.rotation, 0, el.rotation) : el.rotation;
-  const sx0 = scaleAnimated ? sampleTrack(keys.scaleX, 0, el.scaleX) : el.scaleX;
-  const sy0 = scaleAnimated ? sampleTrack(keys.scaleY, 0, el.scaleY) : el.scaleY;
-  const o0 = opAnimated ? sampleTrack(keys.opacity, 0, el.opacity) : el.opacity;
-
-  const parts = [];
-  const closes = [];
-
-  const openGroup = (transform, opacity) => {
-    const bits = [];
-    if (transform) bits.push(`transform="${transform}"`);
-    if (opacity != null) bits.push(`opacity="${num(opacity)}"`);
-    parts.push(`<g ${bits.join(" ")}>`);
-    closes.push("</g>");
+  // Discrete visibility is independent of opacity animation. Start the clip
+  // with its sampled state, not the first key in the original document.
+  const present=exposed(el,start);
+  if(still && !present) return "";
+  const events=still?[]:(el.cels||[]).filter(k=>k.t>start+1e-7 && k.t<=start+duration+1e-7);
+  if(!present && events.every(k=>k.blank))return "";
+  let exposure="";
+  if(events.length || !present){
+    const initial=present?"inline":"none";
+    const times=[0,...events.map(k=>num(Math.min(1,(k.t-start)/duration),12))];
+    const values=[initial,...events.map(k=>k.blank?"none":"inline")];
+    exposure=`<g id="${tag}c" display="${initial}"><animate attributeName="display" calcMode="discrete" data-svgen-parent="${tag}c" values="${values.join(";")}" keyTimes="${times.join(";")}" dur="${num(duration,8)}s" begin="0s" repeatCount="1" fill="freeze"/>`;
+  }
+  const read = (prop, time) => {
+    const value = sampleTrack(keys[prop], time, el[prop]);
+    if (prop === "strokeWidth") return Math.max(0, value);
+    if (prop === "opacity") return clamp(value, 0, 1);
+    return value;
   };
+  const initial = { ...el };
+  for (const p of ANIMATABLE) initial[p] = read(p, start);
 
-  const animTransform = (id, parent, type, values) => {
-    parts.push(
-      `<animateTransform id="${id}" data-svgen-parent="${parent}" ` +
-      `attributeName="transform" type="${type}" ` +
-      `values="${values}" keyTimes="${keyTimesAttr(samples)}" ` +
-      `dur="${num(duration)}s" begin="0s" repeatCount="1" fill="freeze" calcMode="linear" />`
+  const animation = (suffix, name, props, transform, custom) => {
+    if (still || !props.some((prop) => keys[prop]?.length)) return "";
+    const times = sampleTimes(keys, props, ctx);
+    const values = times.map((offset) => {
+      const v = props.map((prop) => read(prop, start + offset));
+      return (custom ? custom(v) : v).map((n) => num(n, 6)).join(" ");
+    });
+    const type = transform ? ` type="${transform}"` : "";
+    return (
+      `<${transform ? "animateTransform" : "animate"} id="${tag}${suffix}-${name}" ` +
+      `data-svgen-parent="${tag}${suffix}" attributeName="${name}"${type} ` +
+      `values="${values.join(";")}" keyTimes="${times.map((t) => num(t / duration, 12)).join(";")}" ` +
+      `dur="${num(duration, 8)}s" begin="0s" repeatCount="1" fill="freeze" calcMode="linear" />`
     );
   };
-
-  const animAttr = (id, parent, name, values) => {
-    parts.push(
-      `<animate id="${id}" data-svgen-parent="${parent}" attributeName="${name}" ` +
-      `values="${values}" keyTimes="${keyTimesAttr(samples)}" ` +
-      `dur="${num(duration)}s" begin="0s" repeatCount="1" fill="freeze" calcMode="linear" />`
+  const group = (suffix, type, ...props) => {
+    const name = type ? "transform" : "opacity";
+    const value = props.map((prop) => num(initial[prop], 6)).join(",");
+    return (
+      `<g id="${tag}${suffix}" ${name}="${type ? type + "(" + value + ")" : value}">` +
+      animation(suffix, name, props, type)
     );
   };
-
-  // --- position ---------------------------------------------------------
-  {
-    const gid = `${tag}p`;
-    openGroup(`translate(${num(x0)},${num(y0)})`);
-    if (posAnimated) {
-      const vals = times.map((t) => `${num(sampleTrack(keys.x, t, el.x))},${num(sampleTrack(keys.y, t, el.y))}`);
-      animTransform(`${tag}pa`, gid, "translate", vals.join(";"));
-    }
+  let paint = el.stroke || el.strokeGradient ? animation("f", "stroke-width", ["strokeWidth"]) : "";
+  if ((el.stroke || el.strokeGradient) && (el.dashArray?.length || el.dash > 0)) {
+    paint += animation("f", "stroke-dashoffset", ["dashOffset"]);
   }
-
-  // --- rotation ---------------------------------------------------------
-  {
-    const gid = `${tag}r`;
-    openGroup(`rotate(${num(r0)})`);
-    if (rotAnimated) {
-      const vals = times.map((t) => num(sampleTrack(keys.rotation, t, el.rotation)));
-      animTransform(`${tag}ra`, gid, "rotate", vals.join(";"));
-    }
+  if ((el.stroke || el.strokeGradient) && el.dash > 0 && !el.dashArray?.length) {
+    paint += animation("f", "stroke-dasharray", ["strokeWidth"], null, ([sw]) => [sw * el.dash, sw * el.dash]);
   }
-
-  // --- scale ------------------------------------------------------------
-  {
-    const gid = `${tag}s`;
-    openGroup(`scale(${num(sx0)},${num(sy0)})`);
-    if (scaleAnimated) {
-      const vals = times.map(
-        (t) => `${num(sampleTrack(keys.scaleX, t, el.scaleX))},${num(sampleTrack(keys.scaleY, t, el.scaleY))}`
-      );
-      animTransform(`${tag}sa`, gid, "scale", vals.join(";"));
-    }
-  }
-
-  // --- opacity ----------------------------------------------------------
-  {
-    const gid = `${tag}o`;
-    openGroup(null, o0);
-    if (opAnimated) {
-      const vals = times.map((t) => num(clamp(sampleTrack(keys.opacity, t, el.opacity), 0, 1)));
-      animAttr(`${tag}oa`, gid, "opacity", vals.join(";"));
-    }
-  }
-
-  parts.push(shapeMarkup(el));
-  parts.push(...closes.reverse());
-
-  return parts.join("");
+  return (
+    exposure + group("p", "translate", "x", "y") +
+    group("r", "rotate", "rotation") +
+    group("s", "scale", "scaleX", "scaleY") +
+    group("o", null, "opacity") +
+    (el.skew ? `<g transform="matrix(1 0 ${num(el.skew, 9)} 1 0 0)">` : "") +
+    shapeMarkup(initial, tag + "f", gradientId, paint) +
+    (el.skew ? "</g>" : "") +
+    "</g></g></g></g>" + (exposure ? "</g>" : "")
+  );
 }
 
-/* ---------------------------------------------------------------- document */
+function write(scene, opts, still) {
+  const doc = scene.doc || scene;
+  const c = doc.canvas;
+  const width = Math.round(opts.width || c.width);
+  const height = Math.round(opts.height || c.height);
+  const start = clamp(opts.start ?? 0, 0, c.duration);
+  const duration = clamp(opts.duration ?? c.duration - start, 0.00001, 600);
+  const background = opts.background === undefined ? c.background : opts.background;
+  const fps = clamp(opts.fps || c.fps || 30, 1, 120);
+  const samples = sampleCount(duration, fps, opts.samples);
+  const output = [
+    `<?xml version="1.0" encoding="UTF-8"?>\n`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
+      `viewBox="0 0 ${c.width} ${c.height}" version="1.1">`,
+  ];
+  if (background)
+    output.push(`<rect width="${c.width}" height="${c.height}" fill="${escapeXML(background)}"/>`);
+  let size = 0;
+  for (const [i, el] of doc.elements.entries()) {
+    if (!el.visible) continue;
+    const tag = "e" + (i + 1);
+    const gradientId = el.gradient ? tag + "-fill" : null;
+    const defs =
+      (el.gradient ? gradientDefinition(gradientId, el.gradient) : "") +
+      (el.strokeGradient ? gradientDefinition(tag + "f-stroke", el.strokeGradient) : "");
+    if (defs) output.push("<defs>" + defs + "</defs>");
+    const markup = elementToSVG(el, {
+      tag,
+      start,
+      duration,
+      samples,
+      fps: opts.samples ? 0 : fps,
+      still,
+      gradientId,
+    });
+    size += markup.length;
+    if (size > 32 * 1024 ** 2)
+      throw new RangeError("SVG > 32 MiB · Reduce the range or fps / 请缩短区间或降低帧率");
+    output.push(markup);
+  }
+  output.push("</svg>");
+  return output.join("\n");
+}
 
 export function sceneToSVG(scene, opts = {}) {
-  idSeq = 0;
-  const doc = scene.doc || scene;
-  const canvas = doc.canvas;
-  const width = Math.round(opts.width || canvas.width);
-  const height = Math.round(opts.height || canvas.height);
-  const duration = Math.max(0.01, opts.duration ?? canvas.duration);
-  const background = opts.background !== undefined ? opts.background : canvas.background;
-  const samples = sampleCount(duration, opts.fps || canvas.fps, opts.samples);
-
-  const body = doc.elements
-    .map((el) => elementToSVG(el, { duration, samples }))
-    .filter(Boolean)
-    .join("\n  ");
-
-  const bgRect = background
-    ? `\n  <rect x="0" y="0" width="${width}" height="${height}" fill="${escapeXML(background)}" />`
-    : "";
-
-  return (
-    `<?xml version="1.0" encoding="UTF-8"?>\n` +
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
-    `viewBox="0 0 ${width} ${height}" version="1.1">` +
-    bgRect +
-    (body ? `\n  ${body}\n` : "\n") +
-    `</svg>`
-  );
+  return write(scene, opts, false);
 }
 
-/** Static frame: the same document sampled at one instant, no SMIL at all. */
-export function sceneToStaticSVG(scene, time, opts = {}) {
-  const doc = scene.doc || scene;
-  const canvas = doc.canvas;
-  const width = Math.round(opts.width || canvas.width);
-  const height = Math.round(opts.height || canvas.height);
-  const background = opts.background !== undefined ? opts.background : canvas.background;
-
-  const body = doc.elements
-    .map((el) => {
-      if (!el.visible) return "";
-      const r = resolveElement(el, time);
-      return staticElementSVG(r);
-    })
-    .filter(Boolean)
-    .join("\n  ");
-
-  const bgRect = background
-    ? `\n  <rect x="0" y="0" width="${width}" height="${height}" fill="${escapeXML(background)}" />`
-    : "";
-
-  return (
-    `<?xml version="1.0" encoding="UTF-8"?>\n` +
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
-    `viewBox="0 0 ${width} ${height}" version="1.1">${bgRect}` +
-    (body ? `\n  ${body}\n` : "\n") +
-    `</svg>`
-  );
-}
-
-function resolveElement(el, t) {
-  const out = { ...el };
-  for (const prop of ["x", "y", "rotation", "scaleX", "scaleY", "opacity", "strokeWidth"]) {
-    const track = el.keys && el.keys[prop];
-    if (track && track.length) out[prop] = sampleTrack(track, t, el[prop]);
-  }
-  return out;
-}
-
-function staticElementSVG(el) {
-  const t = `translate(${num(el.x)},${num(el.y)}) rotate(${num(el.rotation)}) scale(${num(el.scaleX)},${num(el.scaleY)})`;
-  return `<g transform="${t}" opacity="${num(el.opacity)}">${shapeMarkup(el)}</g>`;
+/** The default still is the playhead, never an implicit first frame. */
+export function sceneToStaticSVG(scene, time = (scene.doc || scene).time ?? 0, opts = {}) {
+  return write(scene, { ...opts, start: time }, true);
 }

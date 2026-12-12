@@ -1,3 +1,8 @@
+import { CelSheet } from "./cel-sheet.js";
+import { keys as bindings } from "../core/shortcuts.js";
+import { drag } from "./drag.js";
+import { easingDialog, rangeDialog } from "./easing.js";
+import { captureKeys, commitKeys, deleteKeys, planKeys, dedupe, includesKey } from "../core/keys.js";
 /**
  * Timeline: transport, ruler, per-property keyframe tracks.
  *
@@ -8,7 +13,7 @@
 
 import { icon } from "./icons.js";
 import { h, attachTooltip, menu, confirmDialog, toast } from "./shell.js";
-import { t } from "../i18n/index.js";
+import { t, bi } from "../i18n/index.js";
 import { ANIMATABLE } from "../core/elements.js";
 import { EASING_LABEL, EASINGS, keyAt, nextKeyTime, prevKeyTime } from "../core/anim.js";
 import { PROP_COLOR, elementColors } from "./palette.js";
@@ -23,6 +28,36 @@ export class Timeline {
     this.root = root;
     this.expanded = new Set();
     this.selectedKeys = [];
+    this.scale = 1;
+    this.active = false;
+    this.clipboard = [];
+    this.root.tabIndex = 0;
+    const activate = (e) => {
+      if (e.target.closest?.(".scrim,.menu")) return;
+      this.active = this.root.contains(e.target);
+      if (!this.active && this.selectedKeys.length) this.clearSelection();
+    };
+    document.addEventListener("pointerdown", activate, true);
+    document.addEventListener("focusin", activate);
+    this.root.addEventListener("keydown", (e) => {
+      const node = e.target.closest(".tl-key");
+      if (!node || !["Enter", " "].includes(e.key)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const { id, prop, t: time } = node.dataset;
+      const el = this.scene.element(id);
+      if (!el || el.locked) return;
+      const refs = prop ? [{ id, prop, t: +time }] : this._keysAtTime(el, +time);
+      if (e.shiftKey || e.ctrlKey || e.metaKey || this.multi) {
+        this.selectedKeys = refs.every((k) => includesKey(this.selectedKeys, k))
+          ? this.selectedKeys.filter((k) => !includesKey(refs, k))
+          : dedupe([...this.selectedKeys, ...refs]);
+      } else this.selectedKeys = refs;
+      this.scene.select(id);
+      this.app.setTime(+time);
+      this.syncKeys();
+      this.root.focus({ preventScroll: true });
+    });
     this._rowIndex = new Map();
     this._structure = "";
     this.render();
@@ -43,11 +78,20 @@ export class Timeline {
   /* ------------------------------------------------------------ shell */
 
   render() {
+    this.resizeObserver?.disconnect();
+    this.sheet?.destroy();
+    this._structure = null;
     this.root.innerHTML = "";
     this.root.appendChild(this._renderBar());
 
     this.labelWrap = h("div", { class: "tl-labels" });
     this.labelHead = h("div", { class: "tl-labels-head" }, [h("span", { text: t("dock.layers") })]);
+    this.labelHead.append(this.zoomControls);
+    const marker=h("button",{type:"button",class:"btn icon cue-trigger",dataset:{action:"markers"},
+      html:icon("flag",15),onclick:()=>this.app.kit.markers()});
+    attachTooltip(marker,t("studio.markers"),bindings["studio.markers"]);
+    this.zoomControls.prepend(marker);
+    this.zoomControls.prepend(this._sheetButton());
     this.labelScroll = h("div", { class: "tl-labels-scroll" });
     this.labelInner = h("div", { class: "tl-labels-inner" });
     this.labelScroll.appendChild(this.labelInner);
@@ -61,8 +105,23 @@ export class Timeline {
     this.root.appendChild(h("div", { class: "time-body" }, [this.labelWrap, this.scroll]));
     this.root.appendChild(h("div", { class: "time-grip", title: "resize" }));
 
+    this.sheet=new CelSheet(this);
+    this.root.append(this.sheet.el);
     this._bindShell();
+    this.resizeObserver = new ResizeObserver(() => {
+      this.drawRuler();
+      this.syncPlayhead();
+    });
+    this.resizeObserver.observe(this.scroll);
     this.refresh();
+  }
+
+  _sheetButton(){
+    const name=bi("逐帧表","X-sheet");
+    const btn=h("button",{type:"button",class:"btn sm xs-open",dataset:{action:"studio.sheet"},"aria-label":name,onclick:()=>this.sheet.toggle(true)},
+     [h("i",{html:icon("film",14)}),h("span",{text:name})]);
+    attachTooltip(btn,name,"Shift+F");
+    return btn;
   }
 
   _renderBar() {
@@ -90,29 +149,45 @@ export class Timeline {
 
     const transport = h("div", { class: "transport" }, [toStart, prev, this.playBtn, next, toEnd, stop]);
     bar.appendChild(transport);
+    bar.append(this._sheetButton());
 
     this.timeField = h("input", { type: "text", value: "0.00", spellcheck: "false" });
     this.timeField.addEventListener("change", () => {
       const v = parseFloat(this.timeField.value);
       if (Number.isFinite(v)) this.app.setTime(clamp(v, 0, this.doc.canvas.duration));
     });
-    this.timeField.addEventListener("keydown", (e) => e.stopPropagation());
+    this.timeField.dataset.action = "playhead";
+    this.timeField.setAttribute("aria-label", bi("播放头时间（秒）", "Playhead (s)"));
+    this.timeField.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && !e.isComposing) this.timeField.blur();
+      if (e.key === "Escape") {
+        this.timeField.value = String(this.doc.time);
+        this.timeField.blur();
+      }
+    });
 
-    this.durationField = h("input", { type: "number", min: "0.05", step: "0.1", value: String(this.doc.canvas.duration) });
+    this.durationField = h("input", {
+      type: "number",
+      min: "0.05",
+      step: "0.1",
+      value: String(this.doc.canvas.duration),
+    });
     this.durationField.addEventListener("change", () => {
       const v = parseFloat(this.durationField.value);
       if (Number.isFinite(v) && v > 0.02) {
-        this.scene.mutate("duration", (doc) => {
-          doc.canvas.duration = Math.min(600, v);
-          doc.time = Math.min(doc.time, doc.canvas.duration);
-        });
+        this.scene.setCanvas({ duration: clamp(v, 0.05, 600) }, "duration");
         this.refresh();
       }
     });
-    this.durationField.addEventListener("keydown", (e) => e.stopPropagation());
+    this.durationField.setAttribute("aria-label", t("doc.duration"));
+    this.durationField.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") this.durationField.blur();
+    });
 
     this.fpsSelect = h("select", {});
-    for (const fps of [12, 15, 24, 25, 30, 60]) {
+    for (const fps of [12, 15, 24, 25, 30, 50, 60, 120]) {
       this.fpsSelect.appendChild(h("option", { value: String(fps), text: `${fps} fps` }));
     }
     this.fpsSelect.value = String(this.doc.canvas.fps);
@@ -128,7 +203,7 @@ export class Timeline {
         h("span", { class: "slash", text: "/" }),
         h("span", { class: "field dur" }, [this.durationField]),
         h("span", { class: "field dur" }, [this.fpsSelect]),
-      ])
+      ]),
     );
 
     bar.appendChild(h("div", { class: "spacer" }));
@@ -160,7 +235,7 @@ export class Timeline {
     tools.appendChild(keyBtn);
 
     this.onionBtn = h("button", { class: "btn sm icon", type: "button", html: icon("onion", 14) });
-    attachTooltip(this.onionBtn, t("view.onion"), "Ctrl+Shift+O");
+    attachTooltip(this.onionBtn, t("view.onion"), bindings["view.onion"]);
     this.onionBtn.addEventListener("click", () => {
       this.scene.mutate("onion", (doc) => {
         doc.onion = !doc.onion;
@@ -171,7 +246,7 @@ export class Timeline {
     tools.appendChild(this.onionBtn);
 
     this.loopBtn = h("button", { class: "btn sm icon", type: "button", html: icon("loop", 14) });
-    attachTooltip(this.loopBtn, t("tl.loop"), "Ctrl+L");
+    attachTooltip(this.loopBtn, t("tl.loop"), bindings["tl.loop"]);
     this.loopBtn.addEventListener("click", () => {
       this.scene.mutate("loop", (doc) => {
         doc.loop = !doc.loop;
@@ -180,66 +255,202 @@ export class Timeline {
     });
     tools.appendChild(this.loopBtn);
 
-    bar.appendChild(tools);
+    const control = (name, ic, label, fn, key) => {
+      const button = h("button", {
+        type: "button",
+        class: "btn icon sm",
+        html: icon(ic, 14),
+        dataset: { action: name },
+      });
+      attachTooltip(button, label, key);
+      button.onclick = fn;
+      return button;
+    };
+    this.snapBtn = control("time-snap", "magnet", bi("时间吸附到帧", "Snap time to frames"), () =>
+      this.scene.mutate("time-snap", (d) => {
+        d.timeSnap = !d.timeSnap;
+      }),
+    );
+    this.rangeBtn = control("range", "fit", bi("工作区间", "Work area"), async () => {
+      await rangeDialog(this.scene);
+      this.root.focus({ preventScroll: true });
+    });
+    this.easeBtn = control("bezier", "path", bi("编辑出帧曲线", "Edit outgoing easing"), () =>
+      this.editCurve(),
+    );
+    const back = control("frame-back", "chevronLeft", bi("上一帧", "Previous frame"), () => this.step(-1), ",");
+    const forward = control("frame-next", "chevronRight", bi("下一帧", "Next frame"), () => this.step(1), ".");
+    transport.insertBefore(back, this.playBtn);
+    transport.insertBefore(forward, next);
+    tools.prepend(this.snapBtn, this.rangeBtn, this.easeBtn);
+    this.scaleBtn = h("button", {
+      class: "btn sm tl-zoom",
+      type: "button",
+      text: "1×",
+      dataset: { action: "zoom-reset" },
+    });
+    this.scaleBtn.onclick = () => this.zoom(1);
+    attachTooltip(this.scaleBtn, bi("适应时间轴", "Fit timeline"));
+    this.zoomControls = h("div", { class: "time-zoom" }, [
+      control("zoom-out", "minus", bi("缩短时间刻度", "Zoom out timeline"), () => this.zoom(this.scale / 1.5)),
+      this.scaleBtn,
+      control("zoom-in", "plus", bi("放大时间刻度", "Zoom in timeline"), () => this.zoom(this.scale * 1.5)),
+    ]);
+    this.hint = h("span", { class: "tl-hint", role: "status" });
+    this.propSelect.setAttribute("aria-label", t("tl.addKey"));
+    this.fpsSelect.setAttribute("aria-label", t("doc.fps"));
+    this.easeSelect.setAttribute("aria-label", t("tl.easeFor"));
+    const details = h(
+      "button",
+      {
+        type: "button",
+        class: "btn tl-detail",
+        dataset: { action: "timeline-tools" },
+        "aria-expanded": "false",
+        "aria-label": bi("时间轴工具", "Timeline tools"),
+      },
+      [
+        h("span", { html: icon("sliders", 15) }),
+        h("span", { text: bi("工具", "Tools") }),
+        h("span", { html: icon("chevronDown", 12) }),
+      ],
+    );
+    details.onclick = () => {
+      const on = this.root.classList.toggle("show-tools");
+      details.setAttribute("aria-expanded", String(on));
+    };
+    details.setAttribute("aria-expanded", String(this.root.classList.contains("show-tools")));
+    for (const b of [toStart, prev, next, toEnd, stop]) b.classList.add("jump");
+    keyBtn.dataset.action = "add-key";
+    this.loopBtn.dataset.action = "loop";
+    this.onionBtn.dataset.action = "onion";
+    this.multiBtn = control("select-keys", "group", bi("连续多选关键帧", "Multi-select keys"), () => {
+      this.multi = !this.multi;
+      this.multiBtn.setAttribute("aria-pressed", String(this.multi));
+    });
+    this.multiBtn.setAttribute("aria-pressed", String(!!this.multi));
+    tools.append(this.multiBtn);
+    bar.append(this.hint, details, tools);
     return bar;
   }
 
   _bindShell() {
-    // Ruler scrub
-    const scrub = (evt) => {
-      const rect = this.ruler.getBoundingClientRect();
-      const ratio = clamp((evt.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-      this.app.setTime(ratio * this.doc.canvas.duration);
-    };
+    this.ruler.addEventListener("dblclick",()=>this.app.kit.markers());
+    this.ruler.addEventListener("pointermove",evt=>{
+      const m=this.doc.markers.find(m=>Math.abs((m.at-this.atX(evt.clientX))*this.trackWidth/this.doc.canvas.duration)<7);
+      this.ruler.title=m?.name||bi("双击设置时间标记","Double-click to add a cue");
+    });
     this.ruler.addEventListener("pointerdown", (evt) => {
-      this.ruler.setPointerCapture(evt.pointerId);
+      if (evt.button !== 0) return;
+      evt.preventDefault();
+      this.app.stop();
+      const prior = this.doc.time;
+      const scrub = (e) => this.app.setTime(this.atX(e.clientX));
       scrub(evt);
-      const move = (e) => scrub(e);
-      const up = (e) => {
-        this.ruler.releasePointerCapture?.(e.pointerId);
-        this.ruler.removeEventListener("pointermove", move);
-        this.ruler.removeEventListener("pointerup", up);
-      };
-      this.ruler.addEventListener("pointermove", move);
-      this.ruler.addEventListener("pointerup", up);
+      drag(evt, { move: scrub, cancel: () => this.app.setTime(prior) });
     });
-
-    // Keep the label column aligned with the rows.
     this.scroll.addEventListener("scroll", () => {
-      this.labelScroll.scrollTop = this.scroll.scrollTop;
+      this.labelInner.style.transform = `translateY(${-this.scroll.scrollTop}px)`;
+      this.playhead.style.top = this.scroll.scrollTop + "px";
     });
-
-    // Panel resize
+    this.labelScroll.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        this.scroll.scrollTop += e.deltaY;
+      },
+      { passive: false },
+    );
+    this.scroll.addEventListener(
+      "wheel",
+      (e) => {
+        if (!(e.ctrlKey || e.metaKey)) return;
+        e.preventDefault();
+        this.zoom(this.scale * Math.exp(-e.deltaY * 0.005), e.clientX);
+      },
+      { passive: false },
+    );
     const grip = this.root.querySelector(".time-grip");
     grip.addEventListener("pointerdown", (evt) => {
       evt.preventDefault();
-      const startY = evt.clientY;
-      const startH = this.root.getBoundingClientRect().height;
-      const move = (e) => {
-        const next = clamp(startH - (e.clientY - startY), 0, window.innerHeight * 0.7);
-        document.documentElement.style.setProperty("--h-timeline", `${next}px`);
-        this.app.stage.invalidate();
-      };
-      const up = () => {
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", up);
-        this.drawRuler();
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", up);
+      const height = this.root.getBoundingClientRect().height;
+      const write = (px) => document.documentElement.style.setProperty("--h-timeline", px + "px");
+      drag(evt, {
+        move: (e) => write(clamp(height + evt.clientY - e.clientY, 100, innerHeight * 0.66)),
+        commit: () => {
+          try {
+            localStorage.setItem("svgen.panel.h", this.root.offsetHeight);
+          } catch {}
+        },
+        cancel: () => write(height),
+      });
     });
+  }
+
+  get trackWidth() {
+    return Math.min(12000, Math.max(1, Math.floor(this.scroll.clientWidth * this.scale) - 24));
+  }
+
+  zoom(scale, clientX) {
+    const r = this.rowsEl.getBoundingClientRect();
+    const anchor = clientX ?? this.scroll.getBoundingClientRect().left + this.scroll.clientWidth / 2;
+    const pos = (anchor - r.left) / Math.max(1, r.width);
+    this.scale = clamp(scale, 1, Math.min(24, 12000 / Math.max(1, this.scroll.clientWidth)));
+    this.drawRuler();
+    this.scroll.scrollLeft += (this.trackWidth - r.width) * pos;
+    this.syncPlayhead();
+  }
+
+  atX(x) {
+    const rect = this.rowsEl.getBoundingClientRect();
+    const t = ((x - rect.left) / Math.max(1, rect.width)) * this.doc.canvas.duration;
+    const fps = this.doc.canvas.fps;
+    return clamp(this.doc.timeSnap ? Math.round(t * fps) / fps : t, 0, this.doc.canvas.duration);
+  }
+
+  step(dir) {
+    this.app.stop();
+    const fps = this.doc.canvas.fps;
+    this.app.setTime((Math.round(this.doc.time * fps) + dir) / fps);
+  }
+
+  async editCurve(ref) {
+    const el = this.scene.primary(),
+      prop = this.propSelect.value;
+    const key = el?.keys[prop]?.filter((k) => k.t <= this.doc.time + 1e-4).at(-1);
+    const fallback = key && { id: el.id, prop, t: key.t };
+    await easingDialog(this.scene, ref || this.selectedKeys[0] || fallback);
+    // Focus the timeline, not the launch button. Space should preview the
+    // curve/work area rather than reopen the dialog we just confirmed.
+    this.root.focus({ preventScroll: true });
   }
 
   /* ------------------------------------------------------------ structure */
 
   _structureKey() {
     return this.doc.elements
-      .map((el) => `${el.id}:${this.expanded.has(el.id) ? 1 : 0}:${Object.keys(el.keys).sort().join(",")}`)
+      .map(
+        (el) =>
+          `${el.id}:${this.expanded.has(el.id) ? 1 : 0}:${el.name}:${el.visible}:${el.locked}:${el.fill}:${el.stroke}:${Object.keys(
+            el.keys,
+          )
+            .sort()
+            .map((k) => k + el.keys[k].length)
+            .join(",")}`,
+      )
       .join("|");
   }
 
   refresh() {
+    if(this.sheetOpen){
+      this.sheet.update();
+      this.syncTransport();
+      return;
+    }
     const key = this._structureKey();
+    this.selectedKeys = this.selectedKeys.filter(
+      (k) => this._currentTime(k) != null && !this.scene.element(k.id)?.locked,
+    );
     if (key !== this._structure) {
       this._structure = key;
       this.rebuildRows();
@@ -280,12 +491,16 @@ export class Timeline {
       eye.addEventListener("click", (evt) => {
         evt.stopPropagation();
         this.scene.mutate("visibility", () => {
-          el.visible = !el.visible;
+          const live = this.scene.element(el.id);
+          live.visible = !live.visible;
         });
         this.app.requestRender();
         this.refresh();
       });
-      const nm = h("span", { class: "nm truncate", text: el.name || el.type });
+      attachTooltip(tw, t("insp.animation"));
+      attachTooltip(eye, el.visible ? t("layers.hide") : t("layers.show"));
+      const nm = h("span", { class: "nm truncate", text: el.name || el.type, title: el.name || el.type });
+      if (el.locked) label.append(h("span", { html: icon("lock", 10) }));
       const colors = elementColors(el);
       const chip = h("span", { class: "chip" });
       chip.style.setProperty("--chip-fill", colors.fill);
@@ -298,16 +513,11 @@ export class Timeline {
       });
       this.labelInner.appendChild(label);
 
-      const row = h("div", { class: `tl-row${el.id === this.doc.selection[0] ? " selected" : ""}`, dataset: { id: el.id } });
-      row.addEventListener("pointerdown", (evt) => {
-        if (evt.button !== 0 || evt.target !== row) return;
-        this.scene.select(el.id);
-        this.app.onSelectionChanged();
-        const rect = this.rowsEl.getBoundingClientRect();
-        const ratio = clamp((evt.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-        this.app.setTime(ratio * this.doc.canvas.duration);
-        if (evt.altKey) this.toggleKeyAtPlayhead();
+      const row = h("div", {
+        class: `tl-row${el.id === this.doc.selection[0] ? " selected" : ""}`,
+        dataset: { id: el.id },
       });
+      row.addEventListener("pointerdown", (evt) => this._marquee(evt, el.id, null));
       row.addEventListener("contextmenu", (evt) => {
         evt.preventDefault();
         evt.__svgenHandled = true;
@@ -334,15 +544,7 @@ export class Timeline {
         this.labelInner.appendChild(subLabel);
 
         const subRow = h("div", { class: "tl-row sub", dataset: { id: el.id, prop } });
-        subRow.addEventListener("pointerdown", (evt) => {
-          if (evt.button !== 0 || evt.target !== subRow) return;
-          this.scene.select(el.id);
-          this.propSelect.value = prop;
-          this.app.onSelectionChanged();
-          const rect = this.rowsEl.getBoundingClientRect();
-          const ratio = clamp((evt.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-          this.app.setTime(ratio * this.doc.canvas.duration);
-        });
+        subRow.addEventListener("pointerdown", (evt) => this._marquee(evt, el.id, prop));
         this.rowsEl.appendChild(subRow);
         this._rowIndex.set(`${el.id}::${prop}`, { row: subRow, label: subLabel, height: SUB_H });
       }
@@ -371,7 +573,12 @@ export class Timeline {
       }
       for (const time of Array.from(summary).sort((a, b) => a - b)) {
         const key = h("div", {
-          class: "tl-key",
+          class:
+            "tl-key" +
+            (this.selectedKeys.some((k) => k.id === el.id && Math.abs(k.t - time) < 1e-4) ? " sel" : ""),
+          tabindex: "0",
+          role: "button",
+          "aria-label": (el.name || el.type) + " " + time.toFixed(3) + "s",
           dataset: { id: el.id, t: String(time) },
           title: `${time.toFixed(2)}s`,
         });
@@ -397,12 +604,17 @@ export class Timeline {
         }
         for (const k of keys) {
           const node = h("div", {
+            dataset: { id: el.id, prop, t: String(k.t) },
+            role: "button",
+            tabindex: "0",
+            "aria-label": t("prop." + prop) + " " + k.t.toFixed(3) + "s",
             class: `tl-key${k.e === "hold" ? " ease" : ""}${this._isKeySelected(el.id, prop, k.t) ? " sel" : ""}`,
             title: `${t(`prop.${prop}`)} @ ${k.t.toFixed(2)}s = ${Math.round(k.v * 1000) / 1000} · ${t(`ease.${k.e || "linear"}`)}`,
           });
           node.style.left = `${(k.t / duration) * 100}%`;
           node.style.color = PROP_COLOR[prop];
           node.addEventListener("pointerdown", (evt) => this._keyDrag(evt, el, prop, k.t));
+          node.addEventListener("dblclick", () => this.editCurve({ id: el.id, prop, t: k.t }));
           node.addEventListener("contextmenu", (evt) => {
             evt.preventDefault();
             evt.__svgenHandled = true;
@@ -416,67 +628,188 @@ export class Timeline {
   }
 
   _isKeySelected(id, prop, time) {
-    return this.selectedKeys.some(
-      (k) => k.id === id && k.prop === prop && Math.abs(k.t - time) < 1e-4
-    );
+    return this.selectedKeys.some((k) => k.id === id && k.prop === prop && Math.abs(k.t - time) < 1e-4);
+  }
+
+  _marquee(evt, id, prop) {
+    if (evt.button !== 0 || evt.target !== evt.currentTarget || evt.pointerType === "touch") {
+      if (evt.pointerType === "touch" && evt.target === evt.currentTarget) {
+        this.scene.select(id);
+        this.app.setTime(this.atX(evt.clientX));
+      }
+      return;
+    }
+    evt.preventDefault();
+    const orig = this.selectedKeys.slice();
+    const rect = this.rowsEl.getBoundingClientRect();
+    const box = h("div", { class: "tl-marquee" });
+    let moved = false;
+    drag(evt, {
+      move: (e) => {
+        const dx = e.clientX - evt.clientX,
+          dy = e.clientY - evt.clientY;
+        if (!moved && Math.hypot(dx, dy) < 4) return;
+        if (!moved) this.rowsEl.append(box);
+        moved = true;
+        const left = Math.min(evt.clientX, e.clientX),
+          top = Math.min(evt.clientY, e.clientY);
+        Object.assign(box.style, {
+          left: left - rect.left + "px",
+          top: top - rect.top + "px",
+          width: Math.abs(dx) + "px",
+          height: Math.abs(dy) + "px",
+        });
+        const found = evt.shiftKey ? orig.slice() : [];
+        for (const node of this.rowsEl.querySelectorAll(".tl-key")) {
+          const r = node.getBoundingClientRect(),
+            x = r.left + r.width / 2,
+            y = r.top + r.height / 2;
+          if (x < left || y < top || x > left + Math.abs(dx) || y > top + Math.abs(dy)) continue;
+          const el = this.scene.element(node.dataset.id);
+          if (!el || el.locked) continue;
+          const time = +node.dataset.t;
+          if (node.dataset.prop) found.push({ id: el.id, prop: node.dataset.prop, t: time });
+          else found.push(...this._keysAtTime(el, time));
+        }
+        this.selectedKeys = dedupe(found);
+        this.syncKeys();
+      },
+      commit: () => {
+        box.remove();
+        if (!moved) {
+          this.clearSelection();
+          if (prop) this.propSelect.value = prop;
+          this.scene.select(id);
+          this.app.setTime(this.atX(evt.clientX));
+          if (evt.altKey) this.toggleKeyAtPlayhead();
+        } else {
+          const ids = [...new Set(this.selectedKeys.map((k) => k.id))];
+          if (ids.length) this.scene.select(ids);
+          this.syncKeys();
+        }
+      },
+      cancel: () => {
+        box.remove();
+        this.selectedKeys = orig;
+        this.syncKeys();
+      },
+    });
   }
 
   _keyDrag(evt, el, prop, time) {
+    if (evt.button !== 0 || el.locked) return;
     evt.preventDefault();
     evt.stopPropagation();
-    if (prop) this.selectedKeys = [{ id: el.id, prop, t: time }];
+    this.app.stop();
+    const prior = { sel: this.selectedKeys.slice(), time: this.doc.time, ids: this.doc.selection.slice() };
+    const targets = prop ? [{ id: el.id, prop, t: time }] : this._keysAtTime(el, time);
+    const selected = targets.every((ref) => includesKey(this.selectedKeys, ref));
+    if (this.multi || evt.shiftKey || evt.ctrlKey || evt.metaKey) {
+      this.selectedKeys = selected
+        ? this.selectedKeys.filter((ref) => !includesKey(targets, ref))
+        : dedupe([...this.selectedKeys, ...targets]);
+    } else if (!selected) this.selectedKeys = targets;
+    if (prop) this.propSelect.value = prop;
     this.scene.select(el.id);
-    this.propSelect.value = prop || this.propSelect.value;
-    this.app.onSelectionChanged();
-
-    const rect = this.rowsEl.getBoundingClientRect();
-    const duration = Math.max(0.02, this.doc.canvas.duration);
-    const startX = evt.clientX;
-    let moved = false;
-    const targets = prop
-      ? [{ el, prop, t: time }]
-      : this._keysAtTime(el, time);
-
-    const onMove = (e) => {
-      if (!moved && Math.abs(e.clientX - startX) < 3) return;
-      if (!moved) this.scene.live();
-      moved = true;
-      const ratio = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-      const target = this.app.scene.doc.snap
-        ? Math.round(ratio * duration * this.doc.canvas.fps) / this.doc.canvas.fps
-        : ratio * duration;
-      this.scene.live(() => {
-        for (const item of targets) {
-          const live = this.scene.element(item.el.id);
-          if (!live || !live.keys[item.prop]) continue;
-          const key = keyAt(live.keys[item.prop], item.t);
-          if (!key) continue;
-          const clash = keyAt(live.keys[item.prop], target);
-          if (clash && clash !== key) live.keys[item.prop].splice(live.keys[item.prop].indexOf(clash), 1);
-          key.t = Math.round(clamp(target, 0, duration) * 1000) / 1000;
-          live.keys[item.prop].sort((a, b) => a.t - b.t);
-          item.t = key.t;
+    this.app.setTime(time);
+    this.syncKeys();
+    const source = captureKeys(this.scene, this.selectedKeys),
+      rect = this.rowsEl.getBoundingClientRect();
+    if (!source.length) return;
+    const ghosts = [];
+    let plan;
+    const remove = () => {
+      for (const node of ghosts.splice(0)) node.remove();
+      this.hint.textContent = "";
+    };
+    drag(evt, {
+      capture: false,
+      move: (e) => {
+        if (!plan && Math.abs(e.clientX - evt.clientX) < 3) return;
+        const dx = ((e.clientX - evt.clientX) * this.doc.canvas.duration) / rect.width;
+        plan = planKeys(this.scene, source, dx, { anchor: time });
+        remove();
+        for (const { ref } of plan.changes) {
+          const row = (this._rowIndex.get(ref.id + "::" + ref.prop) || this._rowIndex.get(ref.id))?.row;
+          if (!row) continue;
+          const ghost = h("i", {
+            class: "tl-key key-ghost" + (includesKey(plan.conflicts, ref) ? " clash" : ""),
+          });
+          ghost.style.left = (ref.t / this.doc.canvas.duration) * 100 + "%";
+          row.append(ghost);
+          ghosts.push(ghost);
         }
-      });
-      this.app.setTime(clamp(target, 0, duration));
+        this.hint.textContent = plan.conflicts.length
+          ? bi("释放替换 ", "Replace ") + plan.conflicts.length
+          : (time + plan.delta).toFixed(3) + "s";
+      },
+      commit: () => {
+        remove();
+        if (plan?.delta) {
+          this.selectedKeys = commitKeys(this.scene, plan);
+          this.app.setTime(time + plan.delta);
+        }
+        this.syncKeys();
+      },
+      cancel: () => {
+        remove();
+        this.selectedKeys = prior.sel;
+        this.scene.select(prior.ids);
+        this.app.setTime(prior.time);
+        this.syncKeys();
+      },
+    });
+  }
+
+  clearSelection() {
+    this.selectedKeys = [];
+    this.syncKeys();
+  }
+
+  handleKey(evt) {
+    if (!this.active) return false;
+    const mod = evt.ctrlKey || evt.metaKey,
+      key = evt.key.toLowerCase();
+    if (key === "escape" && this.selectedKeys.length) {
+      this.clearSelection();
+      return true;
+    }
+    if (mod && key === "c" && this.selectedKeys.length) {
+      this.clipboard = captureKeys(this.scene, this.selectedKeys);
+      this.app.status(bi("已复制关键帧：", "Keys copied: ") + this.clipboard.length);
+      return true;
+    }
+    if (mod && key === "v" && this.clipboard.length) {
+      const first = this.clipboard.reduce((m, k) => Math.min(m, k.t), Infinity);
+      const plan = planKeys(this.scene, this.clipboard, this.doc.time - first, { copy: true, anchor: first });
+      this.selectedKeys = commitKeys(this.scene, plan);
+      if (!this.selectedKeys.length)
+        toast(bi("原图层已锁定、移除或区间不足。", "Source locked, missing or too long."), { kind: "warn" });
+      else this.app.status(bi("已粘贴，替换目标帧：", "Pasted · replaced ") + plan.conflicts.length);
       this.syncKeys();
-      this.syncPlayhead();
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      if (moved) {
-        this.scene.commit("key-move");
-        this.app.markDirty();
-        this._structure = "";
-      } else {
-        this.scene.cancel();
-      }
-      this.refresh();
-      this.app.requestRender();
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+      return true;
+    }
+    if (["delete", "backspace"].includes(key) && this.selectedKeys.length) {
+      deleteKeys(this.scene, this.selectedKeys);
+      this.clearSelection();
+      return true;
+    }
+    if (key === "arrowleft" || key === "arrowright") {
+      const direction = key === "arrowleft" ? -1 : 1;
+      if (evt.shiftKey && this.selectedKeys.length) {
+        const source = captureKeys(this.scene, this.selectedKeys);
+        const plan = planKeys(this.scene, source, direction / this.doc.canvas.fps, { snap: false });
+        if (Math.abs(plan.delta) > 1e-6) {
+          this.selectedKeys = commitKeys(this.scene, plan);
+          this.app.setTime(this.doc.time + plan.delta);
+          this.syncKeys();
+          if (plan.conflicts.length)
+            this.app.status(bi("已替换目标帧：", "Replaced destination keys: ") + plan.conflicts.length);
+        }
+      } else this.step(direction);
+      return true;
+    }
+    return false;
   }
 
   _currentTime(item) {
@@ -491,17 +824,22 @@ export class Timeline {
   _keysAtTime(el, time) {
     const out = [];
     for (const prop of ANIMATABLE) {
-      if (keyAt(el.keys[prop], time)) out.push({ el, prop, t: time });
+      if (keyAt(el.keys[prop], time)) out.push({ id: el.id, prop, t: time });
     }
     return out;
   }
 
   _keyMenu(evt, el, prop, time) {
     const key = keyAt(el.keys[prop], time);
-    if (!key) return;
+    if (!key || el.locked) return;
     menu(
       [
         { header: true, label: `${t(`prop.${prop}`)} @ ${time.toFixed(2)}s` },
+        {
+          label: bi("编辑出帧曲线", "Edit outgoing easing"),
+          icon: "path",
+          onClick: () => this.editCurve({ id: el.id, prop, t: time }),
+        },
         ...EASINGS.filter((e) => e !== "bezier").map((ease) => ({
           label: t(`ease.${ease}`),
           icon: key.e === ease ? "check" : "ease",
@@ -524,7 +862,7 @@ export class Timeline {
           },
         },
       ],
-      { x: evt.clientX, y: evt.clientY }
+      { x: evt.clientX, y: evt.clientY },
     );
   }
 
@@ -562,8 +900,18 @@ export class Timeline {
   _applyEase(ease) {
     const sel = this.selectedKeys;
     const el = this.scene.primary();
+    if (ease === "bezier") return this.editCurve();
     if (sel.length) {
-      for (const k of sel) this.scene.setKeyEase(k.id, k.prop, k.t, ease);
+      this.scene.mutate("keys-ease", () => {
+        for (const ref of sel) {
+          const entry = this.scene.element(ref.id),
+            key = keyAt(entry?.keys[ref.prop], ref.t);
+          if (key && !entry.locked) {
+            key.e = ease;
+            delete key.b;
+          }
+        }
+      });
     } else if (el) {
       const prop = this.propSelect.value;
       if (!(el.keys[prop] || []).length) {
@@ -581,7 +929,7 @@ export class Timeline {
 
   toggleKeyAtPlayhead() {
     const el = this.scene.primary();
-    if (!el) {
+    if (!el || el.locked) {
       toast(t("tl.selectFirst"), { kind: "warn" });
       return;
     }
@@ -611,12 +959,14 @@ export class Timeline {
     for (const e of this.doc.elements) {
       for (const prop of ANIMATABLE) for (const k of e.keys[prop] || []) all.add(Math.round(k.t * 1000));
     }
-    const times = Array.from(all).map((v) => v / 1000).sort((a, b) => a - b);
+    const times = Array.from(all)
+      .map((v) => v / 1000)
+      .sort((a, b) => a - b);
     if (!times.length) return;
     const target =
       dir > 0
-        ? times.find((x) => x > t0 + 1e-4) ?? times[times.length - 1]
-        : [...times].reverse().find((x) => x < t0 - 1e-4) ?? times[0];
+        ? (times.find((x) => x > t0 + 1e-4) ?? times[times.length - 1])
+        : ([...times].reverse().find((x) => x < t0 - 1e-4) ?? times[0]);
     this.app.setTime(target);
   }
 
@@ -633,9 +983,10 @@ export class Timeline {
   }
 
   syncPlayhead() {
+    if(this.sheetOpen){this.sheet.sync();return;}
     const duration = Math.max(0.02, this.doc.canvas.duration);
-    const width = this.scroll.clientWidth || 1;
-    const x = (this.doc.time / duration) * width;
+    const width = this._trackWidth || this.trackWidth;
+    const x = 12 + (this.doc.time / duration) * width;
     this.playhead.style.transform = `translateX(${x}px)`;
     if (document.activeElement !== this.timeField) {
       this.timeField.value = this.doc.time.toFixed(2);
@@ -643,17 +994,26 @@ export class Timeline {
   }
 
   syncTransport() {
+    if(this.sheetOpen)this.sheet.update();
     const playing = this.app.playing;
     this.playBtn.innerHTML = icon(playing ? "pause" : "play", 13);
     this.playBtn.dataset.playing = String(playing);
     this.loopBtn.classList.toggle("is-active", !!this.doc.loop);
     this.onionBtn.classList.toggle("is-active", !!this.doc.onion);
+    this.snapBtn.classList.toggle("is-active", this.doc.timeSnap);
+    this.rangeBtn.classList.toggle("is-active", !!this.doc.range);
+    if (![...this.fpsSelect.options].some((o) => +o.value === this.doc.canvas.fps)) {
+      this.fpsSelect.append(h("option", { value: this.doc.canvas.fps, text: this.doc.canvas.fps + " fps" }));
+    }
     this.durationField.value = String(this.doc.canvas.duration);
     this.fpsSelect.value = String(this.doc.canvas.fps);
   }
 
   drawRuler() {
-    const width = this.scroll.clientWidth;
+    const width = this.trackWidth;
+    this.scaleBtn.textContent = Number(this.scale.toFixed(1)) + "×";
+    this.rowsEl.style.width = width + "px";
+    this._trackWidth = width;
     const height = 22;
     if (!width) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -675,6 +1035,13 @@ export class Timeline {
 
     const duration = Math.max(0.02, this.doc.canvas.duration);
     const pxPerSecond = width / duration;
+    if (this.doc.range) {
+      const [a, b] = this.doc.range;
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.16;
+      ctx.fillRect(a * pxPerSecond, 0, (b - a) * pxPerSecond, height);
+      ctx.globalAlpha = 1;
+    }
 
     let step = 0.1;
     for (const candidate of [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 30, 60]) {
@@ -715,16 +1082,18 @@ export class Timeline {
     }
     ctx.stroke();
 
-    // playhead tick
-    const x = Math.round((this.doc.time / duration) * width) + 0.5;
-    ctx.strokeStyle = accent;
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, height);
-    ctx.stroke();
+    ctx.fillStyle=styles.getPropertyValue("--c-opacity").trim()||"#6fc7ff";
+    for(const marker of this.doc.markers){
+      if(marker.at>duration)continue;
+      const x=Math.round(marker.at*pxPerSecond);
+      ctx.beginPath();ctx.moveTo(x-4,height-7);ctx.lineTo(x+4,height-7);ctx.lineTo(x,height-1);ctx.fill();
+      ctx.fillRect(x-4,height-10,8,4);
+    }
+    this.rowsEl.style.setProperty("--tl-step", step * pxPerSecond + "px");
   }
 
   onThemeChange() {
+    this.sheet?.request();
     this.drawRuler();
   }
 }

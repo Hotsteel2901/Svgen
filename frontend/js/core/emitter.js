@@ -12,7 +12,24 @@ export class Emitter {
     let set = this._map.get(event);
     if (!set) this._map.set(event, (set = new Set()));
     set.add(fn);
-    return () => set.delete(fn);
+    const off=()=>set.delete(fn);
+    this._collect?.push(off);
+    return off;
+  }
+
+  /** Panels constructed in a scope can all detach together on language changes. */
+  scoped(factory) {
+    const previous=this._collect;
+    const offs=[];
+    this._collect=offs;
+    try {
+      const panel=factory();
+      panel.unsubscribe=()=>offs.splice(0).forEach(off=>off());
+      return panel;
+    } catch (error) {
+      for (const off of offs) off();
+      throw error;
+    } finally { this._collect=previous; }
   }
 
   /** Subscribe for exactly one delivery. */

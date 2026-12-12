@@ -1,8 +1,11 @@
+import { keys as bindings } from "../core/shortcuts.js";
 /** Layers pane: reorderable list with visibility, lock and inline rename. */
 
 import { h, attachTooltip, menu } from "./shell.js";
 import { icon } from "./icons.js";
-import { t } from "../i18n/index.js";
+import { selectLayer } from "../core/arrange.js";
+import { drag } from "./drag.js";
+import { t,bi } from "../i18n/index.js";
 import { iconButton } from "./controls.js";
 import { elementColors, paintLabel } from "./palette.js";
 
@@ -24,7 +27,7 @@ export class LayersPane {
     this.el = h("div", { class: "pane" });
     root.appendChild(this.el);
     this.build();
-    app.on("change", () => this.refresh());
+    app.on("change", e => this.refresh(["cancel","restore","replace","reset"].includes(e.kind)));
     app.on("selection", () => this.refresh());
   }
 
@@ -42,13 +45,24 @@ export class LayersPane {
       iconButton("trash", t("layers.delete"), () => this.app.deleteSelection(), { className: "btn icon sm ghost-danger" }),
     ]);
     this.list = h("div", { class: "layer-list" });
-    this.el.append(this.toolbar, this.list);
+    this.search=h("input",{type:"search",placeholder:bi("搜索图层或组…","Search layers or groups…"),
+      "aria-label":bi("搜索图层或组","Search layers or groups"),oninput:()=>this.refresh(true)});
+    this.el.append(h("div",{class:"layer-search"},[this.search]),this.toolbar,
+      h("div",{class:"layer-actions"},[
+        h("button",{type:"button",class:"btn outline",text:bi("成组","Group"),title:bindings["edit.group"],onclick:()=>this.app.groupSelection()}),
+        h("button",{type:"button",class:"btn outline",text:bi("解组","Ungroup"),title:bindings["edit.ungroup"],onclick:()=>this.app.groupSelection(true)}),
+        h("button",{type:"button",class:"btn outline",text:bi("多选","Multi"),"aria-pressed":"false",
+          onclick:e=>{this.multi=!this.multi;e.currentTarget.setAttribute("aria-pressed",String(this.multi));}}),
+        h("span",{text:bi("双击进入组","Double-click inside")})
+      ]),this.list);
     this.refresh(true);
   }
 
   refresh(force = false) {
-    const elements = this.scene.doc.elements;
-    const signature = elements.map((e) => `${e.id}:${e.visible}:${e.locked}:${e.name}`).join("|");
+    const query=this.search.value.toLocaleLowerCase().trim();
+    const elements = this.scene.doc.elements.filter(e=>!query ||
+      [e.name,e.type,e.groupName].some(s=>s?.toLocaleLowerCase().includes(query)));
+    const signature = elements.map((e) => `${e.id}:${e.visible}:${e.locked}:${e.name}:${e.group}:${e.type}:${e.fill}:${e.stroke}:${Object.values(e.keys).map(t=>t.length)}`).join("|");
     if (!force && signature === this._signature) {
       this.syncSelection();
       return;
@@ -56,6 +70,10 @@ export class LayersPane {
     this._signature = signature;
     this.list.innerHTML = "";
 
+    if (!elements.length && query) {
+      this.list.append(h("div",{class:"empty",text:bi("没有匹配项","No layers found")}));
+      return;
+    }
     if (!elements.length) {
       this.list.appendChild(
         h("div", { class: "empty" }, [
@@ -89,7 +107,9 @@ export class LayersPane {
       chip.style.setProperty("--chip-stroke", colors.stroke);
       if (el.type === "line" || el.type === "arrow" || !colors.hasFill) chip.classList.add("stroke-only");
 
-      const nm = h("span", { class: "nm truncate", text: el.name || el.type });
+      const title=(el.group ? el.groupName+" / " : "")+(el.name||el.type);
+      const nm = h("span", { class: "nm truncate", title,text:title });
+      if(el.group) row.classList.add("in-group");
 
       const keyCount = Object.values(el.keys).reduce((sum, arr) => sum + (arr?.length || 0), 0);
       const kf = keyCount ? h("span", { class: "kfcount", text: String(keyCount) }) : null;
@@ -130,11 +150,15 @@ export class LayersPane {
       row.appendChild(flags);
 
       row.addEventListener("pointerdown", (evt) => {
-        if (evt.button !== 0) return;
-        this.scene.select(el.id, { toggle: evt.shiftKey });
+        if (evt.button !== 0 || evt.target.closest("button,input")) return;
+        selectLayer(this.scene,el,{add:this.multi||evt.shiftKey,inner:evt.ctrlKey||evt.metaKey});
         this.app.onSelectionChanged();
       });
-      row.addEventListener("dblclick", () => this._rename(el, nm));
+      row.addEventListener("dblclick", evt=>{
+        if(evt.target.closest("input,button"))return;
+        if(el.group && !evt.altKey) this.scene.select(el.id);
+        else this._rename(el,nm);
+      });
       row.addEventListener("contextmenu", (evt) => {
         evt.preventDefault();
         evt.__svgenHandled = true;
@@ -143,8 +167,12 @@ export class LayersPane {
         this._rowMenu(evt, el);
       });
       row.addEventListener("keydown", (evt) => {
-        if (evt.key === "Enter") this._rename(el, nm);
-        if (evt.key === "Delete") this.app.deleteSelection();
+        if(evt.target!==row || evt.isComposing)return;
+        if (![" ","Enter","F2","Delete"].includes(evt.key)) return;
+        evt.preventDefault();evt.stopPropagation();
+        if(evt.key==="F2") this._rename(el,nm);
+        else if(evt.key==="Delete")this.app.deleteSelection();
+        else selectLayer(this.scene,el,{add:this.multi||evt.shiftKey,inner:evt.ctrlKey||evt.metaKey});
       });
 
       this._enableDrag(row, el);
@@ -161,6 +189,7 @@ export class LayersPane {
   }
 
   _rename(el, node) {
+    if(el.locked || !node?.isConnected) return;
     const input = h("input", { type: "text", value: el.name || "" });
     node.replaceWith(input);
     input.focus();
@@ -176,7 +205,7 @@ export class LayersPane {
     input.addEventListener("blur", commit);
     input.addEventListener("keydown", (evt) => {
       evt.stopPropagation();
-      if (evt.key === "Enter") input.blur();
+      if (evt.key === "Enter" && !evt.isComposing) input.blur();
       if (evt.key === "Escape") {
         input.value = el.name || "";
         input.blur();
@@ -189,7 +218,7 @@ export class LayersPane {
       [
         { header: true, label: el.name || el.type },
         { label: t("layers.rename"), icon: "edit", onClick: () => {
-          const row = this.list.querySelector(`.layer[data-id="${el.id}"]`);
+          const row = this.list.querySelector(`.layer[data-id="${CSS.escape(el.id)}"]`);
           if (row) this._rename(el, row.querySelector(".nm"));
         } },
         { label: t("layers.duplicate"), icon: "duplicate", onClick: () => this.app.duplicateSelection() },
@@ -242,7 +271,7 @@ export class LayersPane {
 
     row.addEventListener("pointerdown", (evt) => {
       const grip = evt.target.closest(".grip");
-      if (!grip) return;
+      if (!grip || el.locked || evt.button!==0) return;
       evt.preventDefault();
       dragging = true;
       row.classList.add("dragging");
@@ -257,8 +286,7 @@ export class LayersPane {
         indicator = { target, above };
       };
       const onUp = () => {
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", onUp);
+
         row.classList.remove("dragging");
         if (!dragging) return;
         dragging = false;
@@ -279,8 +307,7 @@ export class LayersPane {
         this._signature = "";
         this.refresh(true);
       };
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", onUp);
+      drag(evt,{move:onMove,commit:onUp,cancel:()=>{indicator=null;onUp();}});
     });
   }
 }

@@ -1,3 +1,4 @@
+import { drag } from "./drag.js";
 /**
  * Reusable panel controls: labelled rows, scrubbers, colour pickers, selects.
  *
@@ -61,6 +62,7 @@ export function numberField({
   suffix = "",
   onInput,
   onCommit,
+  onCancel,
   width = null,
   title = "",
 } = {}) {
@@ -75,74 +77,59 @@ export function numberField({
   if (title) attachTooltip(wrap, title);
 
   let current = value;
-  let dragging = false;
-  let startX = 0;
-  let startValue = 0;
-  let moved = false;
-
-  const setValue = (v, { live = false, commit = false } = {}) => {
-    const next = clamp(Number.isFinite(v) ? v : current, min, max);
-    current = next;
-    if (document.activeElement !== input) input.value = num(next, precision);
-    if (live && onInput) onInput(next, { live: true });
-    if (commit) {
-      if (onInput) onInput(next, { live: false });
-      if (onCommit) onCommit(next);
-    }
+  const display = () => { input.value = num(current, precision); };
+  const update = (value, live = false) => {
+    if (!Number.isFinite(value)) return display();
+    current = clamp(value, min, max);
+    display();
+    if (live || !onCommit) onInput?.(current, {live});
+    else onCommit(current);
   };
 
   input.addEventListener("focus", () => input.select());
   input.addEventListener("keydown", (evt) => {
     evt.stopPropagation();
-    if (evt.key === "Enter") {
-      const parsed = parseFloat(input.value);
-      if (Number.isFinite(parsed)) setValue(parsed, { commit: true });
-      else input.value = num(current, precision);
-      input.blur();
-    } else if (evt.key === "Escape") {
-      input.value = num(current, precision);
+    if (evt.isComposing || evt.keyCode === 229) return;
+    if (evt.key === "Enter" || evt.key === "Escape") {
+      evt.preventDefault();
+      if (evt.key === "Escape") display();
       input.blur();
     } else if (evt.key === "ArrowUp" || evt.key === "ArrowDown") {
       evt.preventDefault();
       const mult = evt.shiftKey ? 10 : 1;
       const dir = evt.key === "ArrowUp" ? 1 : -1;
-      setValue(current + dir * step * mult, { commit: true });
+      update(current + dir * step * mult);
     }
   });
   input.addEventListener("blur", () => {
-    const parsed = parseFloat(input.value);
-    if (Number.isFinite(parsed) && parsed !== current) setValue(parsed, { commit: true });
-    else input.value = num(current, precision);
+    const raw = input.value.trim();
+    if (raw && raw !== num(current, precision)) update(Number(raw));
+    else display();
   });
 
-  // Scrub with the pointer over the label area of the field.
   wrap.addEventListener("pointerdown", (evt) => {
-    if (evt.target === input && document.activeElement === input) return;
-    if (evt.button !== 0) return;
-    dragging = true;
-    moved = false;
-    startX = evt.clientX;
-    startValue = current;
-    wrap.setPointerCapture(evt.pointerId);
+    if (evt.button !== 0 || (evt.target === input && document.activeElement === input)) return;
     evt.preventDefault();
+    const startValue = current;
+    let moved = false;
+    drag(evt, {
+      move: (e) => {
+        const dx = e.clientX - evt.clientX;
+        if (!moved && Math.abs(dx) < 3) return;
+        moved = true;
+        update(startValue + dx * step * (e.shiftKey ? 0.1 : 1), true);
+      },
+      commit: () => {
+        if (moved) update(current);
+        else { input.focus(); input.select(); }
+      },
+      cancel: () => {
+        current = startValue;
+        display();
+        if (moved) onCancel?.(current);
+      },
+    });
   });
-  wrap.addEventListener("pointermove", (evt) => {
-    if (!dragging) return;
-    const dx = evt.clientX - startX;
-    if (!moved && Math.abs(dx) < 3) return;
-    moved = true;
-    const fine = evt.shiftKey ? 0.1 : 1;
-    const next = startValue + dx * step * fine;
-    setValue(next, { live: true });
-  });
-  const endDrag = (evt) => {
-    if (!dragging) return;
-    dragging = false;
-    wrap.releasePointerCapture?.(evt.pointerId);
-    if (moved) setValue(current, { commit: true });
-  };
-  wrap.addEventListener("pointerup", endDrag);
-  wrap.addEventListener("pointercancel", endDrag);
 
   return {
     el: wrap,
@@ -162,20 +149,28 @@ export function numberField({
 
 /* ---------------------------------------------------------------- slider */
 
-export function slider({ value = 0, min = 0, max = 1, step = 0.01, onInput, onCommit } = {}) {
-  const input = h("input", { class: "slider", type: "range", min, max, step, value });
+export function slider({value = 0, min = 0, max = 1, step = .01, onInput, onCommit, onCancel} = {}) {
+  const input = h("input", { class:"slider", type:"range", min, max, step, value });
   let live = false;
-  input.addEventListener("pointerdown", () => {
+  input.addEventListener("pointerdown", (e) => {
+    const before = input.value;
     live = true;
+    drag(e, {
+      commit: () => {
+        live = false;
+        if (input.value !== before) onCommit?.(input.valueAsNumber);
+        else onCancel?.(Number(before));
+      },
+      cancel: () => {
+        live = false;
+        input.value = before;
+        onCancel?.(Number(before));
+      },
+    });
   });
   input.addEventListener("input", () => {
-    const v = parseFloat(input.value);
-    if (onInput) onInput(v, { live: true });
-  });
-  input.addEventListener("change", () => {
-    const v = parseFloat(input.value);
-    if (onCommit) onCommit(v);
-    live = false;
+    if (live) onInput?.(input.valueAsNumber, {live:true});
+    else onCommit?.(input.valueAsNumber);
   });
   return {
     el: input,
@@ -193,14 +188,15 @@ export function slider({ value = 0, min = 0, max = 1, step = 0.01, onInput, onCo
 
 /* ---------------------------------------------------------------- colour */
 
-export function colorField({ value = "#000000", allowNone = true, onInput, onCommit, label = "" } = {}) {
-  const chip = h("span", { class: "swatch" }, [h("i")]);
+export function colorField({ value = "#000000", allowNone = true, onInput, onCommit, onCancel, label = "" } = {}) {
+  const chip = h("button", { type:"button", class:"swatch", "aria-label":label || t("color.title") }, [h("i")]);
   const rowEl = h("div", { class: "swatch-row" }, [chip]);
   if (allowNone) {
     const none = h("button", { class: "btn icon sm", type: "button", html: icon("x", 12) });
     attachTooltip(none, t("exp.transparent"));
     none.addEventListener("click", () => {
       set(null);
+      onInput?.(null);
       if (onCommit) onCommit(null);
     });
     rowEl.appendChild(none);
@@ -218,43 +214,22 @@ export function colorField({ value = "#000000", allowNone = true, onInput, onCom
     paint();
   }
 
-  chip.addEventListener("click", (evt) => {
+  const open = evt => {
     evt.preventDefault();
+    if (evt.type === "contextmenu") evt.__svgenHandled = true;
     closeColorPopover();
     openColorPopover({
       anchor: chip,
       value: current,
       allowNone,
       title: label || t("color.title"),
-      onInput: (v) => {
-        set(v);
-        if (onInput) onInput(v, { live: true });
-      },
-      onCommit: (v) => {
-        set(v);
-        if (onCommit) onCommit(v);
-      },
+      onInput: v => {set(v); onInput?.(v, {live:true});},
+      onCommit: v => {set(v); onCommit?.(v);},
+      onCancel: v => {set(v); onCancel?.(v);},
     });
-  });
-
-  chip.addEventListener("contextmenu", (evt) => {
-    evt.preventDefault();
-    evt.__svgenHandled = true;
-    openColorPopover({
-      anchor: chip,
-      value: current,
-      allowNone,
-      title: label || t("color.title"),
-      onInput: (v) => {
-        set(v);
-        if (onInput) onInput(v, { live: true });
-      },
-      onCommit: (v) => {
-        set(v);
-        if (onCommit) onCommit(v);
-      },
-    });
-  });
+  };
+  chip.addEventListener("click",open);
+  chip.addEventListener("contextmenu",open);
 
   paint();
   return {

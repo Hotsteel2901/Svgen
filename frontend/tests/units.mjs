@@ -271,12 +271,17 @@ test("transform: rotatePoint is exact for the axes", () => {
   return "90° and -0 handled";
 });
 
-test("transform: flip mirrors geometry as well as scale", () => {
-  const el = { type: "path", points: [[10, 5], [-4, 2]], scaleX: 1, scaleY: 1 };
+test("transform: flip reflects rendered points once, including keyed scale", () => {
+  const el = { type: "path", x: 42, y: 9, points: [[10, 5], [-4, 2]], scaleX: 1, scaleY: 1, keys: {scaleX:[{t:1,v:2}]} };
+  const before = el.points.map(p => forwardPoint(el, ...p));
   flipElement(el, "x");
-  assert.deepEqual(el.points, [[-10, 5], [4, 2]]);
+  assert.deepEqual(el.points, [[10, 5], [-4, 2]]);
   assert.equal(el.scaleX, -1);
-  return "points and scale";
+  assert.equal(el.keys.scaleX[0].v, -2);
+  assert.deepEqual(el.points.map(p => forwardPoint(el, ...p)), before.map(([x,y]) => [84-x,y]));
+  flipElement(el, "x");
+  assert.deepEqual(el.points.map(p => forwardPoint(el, ...p)), before);
+  return "real geometry, keyed scale and involution";
 });
 
 /* -------------------------------------------------------------- keyframes */
@@ -500,6 +505,13 @@ test("path: malformed data does not throw", () => {
   assert.equal(toks.length, 2);
   return "9 malformed inputs survived";
 });
+
+import { studioTests } from "./studio.mjs";
+studioTests(test);
+import { creativeTests } from "./creative.mjs";
+creativeTests(test);
+import {filmTests} from "./film.mjs";
+filmTests(test);
 
 /* ------------------------------------------------------------------ report */
 

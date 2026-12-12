@@ -4,12 +4,14 @@ Requirement: "first auto-detect which system architecture this runs on
 (Win / Linux / mac ...) and then use that system's FS method."
 """
 
-import os
-import sys
 import glob
-import shutil
-import tempfile
+import os
 import platform as _platform
+import shutil
+import subprocess
+import sys
+import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 from .logs import log
@@ -24,19 +26,12 @@ def ensure_console_utf8():
     """Windows consoles are often cp936/cp1252 — force UTF-8 so Unicode logs
     and SVG text survive round trips."""
     if WINDOWS:
-        try:
+        with suppress(OSError):
             os.system("")
-        except Exception:
-            pass
-    if WINDOWS and sys.platform != "pypy":
-        try:
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
-        try:
-            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
+        if sys.platform != "pypy":
+            for stream in (sys.stdout, sys.stderr):
+                with suppress(OSError, ValueError, AttributeError):
+                    stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def detect() -> dict:
@@ -72,7 +67,7 @@ class PlatformFS:
         self.is_windows = WINDOWS
         self.is_posix = POSIX
         self.sep = os.sep
-        self.path = os.path if WINDOWS else os.path
+        self.path = os.path
 
     # -- paths ------------------------------------------------------------
     def home(self) -> str:
@@ -210,10 +205,40 @@ def find_ffmpeg(refresh=False):
     return _cached_lookup("ffmpeg", lambda: find_executable(["ffmpeg"]), refresh)
 
 
+def _browser_works(path):
+    """A PATH hit can be a launcher whose underlying browser was uninstalled.
+
+    On Linux a version probe works without a desktop. Do not trigger GUI
+    launches on Windows or macOS. Results are cached by find_chrome().
+    """
+    if not path or WINDOWS or MACOS:
+        return path
+    try:
+        check = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=2, check=False)
+        return path if check.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def find_chrome(refresh=False):
     key = "win" if WINDOWS else ("mac" if MACOS else "linux")
-    return _cached_lookup(
-        "chrome", lambda: find_executable([], _CHROME_CANDIDATES.get(key, [])), refresh)
+    def chrome_path():
+        override = os.environ.get("SVGEN_CHROME")
+        if override:
+            return _browser_works(shutil.which(override))
+        seen = set()
+        candidates = [shutil.which(n) for n in ("google-chrome", "chromium", "chromium-browser")]
+        candidates += _CHROME_CANDIDATES.get(key, [])
+        for path in candidates:
+            if not path or path in seen or not os.path.isfile(path):
+                continue
+            seen.add(path)
+            if _browser_works(path):
+                return path
+        return None
+    return _cached_lookup("chrome", chrome_path, refresh)
 
 
 def _locate_firefox():
@@ -249,17 +274,21 @@ def find_browsers():
     return {"chrome": find_chrome(), "firefox": find_firefox()}
 
 
+def studio_font(bold=False):
+    """Unmodified fonts distributed with Studio (never downloaded)."""
+    filename = "HarmonyOS_SansSC_%s.ttf" % ("Bold" if bold else "Regular")
+    path = Path(__file__).resolve().parents[2] / "frontend" / "fonts" / filename
+    return path if path.is_file() else None
+
+
 def capabilities() -> dict:
     """Which renderers / tools are usable on this machine."""
-    from . import __version__  # noqa: F401
-    rust = False
-    rust_info = None
     try:
         from . import rslib
         rust = rslib.available()
         rust_info = rslib.info()
-    except Exception:
-        pass
+    except (ImportError, OSError, RuntimeError, AttributeError):
+        rust, rust_info = False, None
     return {
         "ffmpeg": bool(find_ffmpeg()),
         "ffmpeg_path": find_ffmpeg(),
@@ -268,6 +297,7 @@ def capabilities() -> dict:
         "firefox": bool(find_firefox()),
         "firefox_path": find_firefox(),
         "pillow": _pillow_ok(),
+        "studio_fonts": bool(studio_font() and studio_font(True)),
         "rust": rust,
         "rust_info": rust_info,
         "engine": "chrome" if find_chrome() else ("firefox" if find_firefox() else ("rust" if rust else "raster")),
@@ -278,7 +308,7 @@ def _pillow_ok():
     try:
         import PIL  # noqa: F401
         return True
-    except Exception:
+    except (ImportError, OSError):
         return False
 
 

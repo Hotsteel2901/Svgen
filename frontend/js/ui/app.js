@@ -6,23 +6,25 @@
  * never reaches into a panel's DOM.
  */
 
+import { eclipse } from "../core/example.js";
 import { Emitter } from "../core/emitter.js";
-import { toPlain } from "../core/scene.js";
+import { validateInsert } from "../core/atelier.js";
+import { flipElement } from "../core/transform.js";
+import { Drafts, parseProject, encodeProject } from "../core/projects.js";
+import { blankDocument, toPlain } from "../core/scene.js";
 import { createElement, sceneBounds } from "../core/elements.js";
 import { sceneToSVG } from "../core/svg-export.js";
 import { parseSVG } from "../core/svg-import.js";
-import { flipElement } from "../core/transform.js";
-import { clamp, debounce, deepClone, downloadBlob, readFileText, safeName, uid } from "../core/util.js";
+import { distribute, groupSelection, isolateGroups, translate } from "../core/arrange.js";
+import { clamp, deepClone, downloadBlob, readFileText, safeName, uid } from "../core/util.js";
+import { ExportQueue } from "../net/queue.js";
 import { api, Connection } from "../net/api.js";
-import { t } from "../i18n/index.js";
-import { confirmDialog, modal, toast } from "./shell.js";
+import { t, bi } from "../i18n/index.js";
+import { confirmDialog, modal, toast, promptDialog, h } from "./shell.js";
 import { openCanvasMenu } from "./contextmenu.js";
 
-const AUTOSAVE_KEY = "svgen.scene.v2";
-const AUTOSAVE_DELAY = 800;
-
 export class App extends Emitter {
-  constructor({ scene, history, stage, onEvent }) {
+  constructor({ scene, history, stage, onEvent, drafts = new Drafts() }) {
     super();
     this.scene = scene;
     this.history = history;
@@ -38,10 +40,11 @@ export class App extends Emitter {
     this._playRaf = 0;
     this._lastTick = 0;
     this._clipboard = null;
-    this._persist = debounce(() => this.persist(), AUTOSAVE_DELAY);
+    this.drafts = drafts;
 
     this.conn = new Connection({ interval: 8000 });
     this.conn.subscribe((online, meta) => this._onConnection(online, meta));
+    this.exports = new ExportQueue(this);
   }
 
   t(key, vars) {
@@ -54,9 +57,16 @@ export class App extends Emitter {
 
   start() {
     this.conn.start();
-    this.scene.on("change", () => {
+    this.scene.on("change", (event) => {
       this.stage?.invalidate();
-      this.emit("change");
+      // Keep gestures lightweight: no track, menu or layer DOM rebuild
+      // while pointer events are streaming.
+      if (event.kind === "live") this.emit("live");
+      else {
+        this.emit("change", event);
+        this.stage?.syncHint();
+        if (event.kind === "mutate" || event.kind === "commit") this.markDirty();
+      }
     });
     this.scene.on("selection", () => {
       this.stage?.invalidate();
@@ -66,6 +76,7 @@ export class App extends Emitter {
       this.stage?.invalidate();
       this.emit("time");
     });
+    this.on("change", () => this.topbar?.syncAll());
     this.scene.on("history", () => {
       this.emit("history");
     });
@@ -87,9 +98,10 @@ export class App extends Emitter {
   }
 
   markDirty() {
+    if (this._loading) return;
     this.dirty = true;
+    this.drafts.schedule(() => this.persist());
     this.emit("dirty");
-    this._persist();
   }
 
   /* ------------------------------------------------------------ tools/paint */
@@ -99,12 +111,37 @@ export class App extends Emitter {
     this.emit("tool", id);
   }
 
+  /** The rail and brush can preview paint without one undo step per pixel.
+   * Capture the two distinct initial states: default paint vs selected artwork. */
+  paintSession(channel, refresh = () => {}) {
+    const previous = this.paint[channel];
+    const gradient = channel === "fill" ? "gradient" : "strokeGradient";
+    const paint = (value) => {
+      this.paint[channel] = value;
+      this.rail?.syncPaint();
+      refresh();
+    };
+    return {
+      onInput: (value) => {
+        paint(value);
+        if (this.doc.selection.length) {
+          this.scene.update({ [channel]: value, [gradient]: null }, { live: true, label: "style" });
+        }
+      },
+      onCommit: () => this.scene.commit("style"),
+      onCancel: () => {
+        paint(previous);
+        this.scene.cancel();
+      },
+    };
+  }
+
   setFill(color) {
     this.paint.fill = color;
     this.rail?.syncPaint();
     const sel = this.scene.selectedElements();
     if (sel.length) {
-      this.scene.update({ fill: color }, { label: "style" });
+      this.scene.update({ fill: color, gradient: null }, { label: "style" });
       this.markDirty();
       this.dock?.refreshTab("inspector");
     }
@@ -115,7 +152,7 @@ export class App extends Emitter {
     this.rail?.syncPaint();
     const sel = this.scene.selectedElements();
     if (sel.length) {
-      this.scene.update({ stroke: color }, { label: "style" });
+      this.scene.update({ stroke: color, strokeGradient: null }, { label: "style" });
       this.markDirty();
       this.dock?.refreshTab("inspector");
     }
@@ -133,16 +170,20 @@ export class App extends Emitter {
   }
 
   swapColors() {
-    const { fill, stroke } = this.paint;
-    this.paint.fill = stroke;
-    this.paint.stroke = fill;
-    this.rail?.syncPaint();
-    const sel = this.scene.selectedElements();
-    if (sel.length) {
-      this.scene.update({ fill: stroke, stroke: fill }, { label: "style" });
-      this.markDirty();
-      this.dock?.refreshTab("inspector");
+    const selected = this.scene.selectedElements().filter(e=>e.visible && !e.locked);
+    if (!this.doc.selection.length) {
+      [this.paint.fill,this.paint.stroke]=[this.paint.stroke,this.paint.fill];
+    } else if (selected.length) {
+      this.scene.mutate("swap-paint",()=>{
+        for (const el of selected) {
+          [el.fill,el.stroke]=[el.stroke,el.fill];
+          [el.gradient,el.strokeGradient]=[el.strokeGradient,el.gradient];
+          [el.fillOpacity,el.strokeOpacity]=[el.strokeOpacity,el.fillOpacity];
+          el._rev=(el._rev||0)+1;
+        }
+      });
     }
+    this.rail?.syncPaint();
   }
 
   /* ------------------------------------------------------------ elements */
@@ -219,12 +260,13 @@ export class App extends Emitter {
   }
 
   focusText() {
-    this.dock?.open("inspector");
+    this.openDock("inspector");
     this.dock?.panes?.get("inspector")?.focusText?.();
   }
 
   openDock(tab) {
     this.dock?.open(tab);
+    this.layout?.reveal();
   }
 
   rebuildUI() {
@@ -244,7 +286,9 @@ export class App extends Emitter {
 
   play() {
     if (this.playing) return;
-    if (this.doc.time >= this.doc.canvas.duration - 1e-4) this.scene.setTime(0);
+    this.tools.cancelGesture();
+    const [start, end] = this.doc.range || [0, this.doc.canvas.duration];
+    if (this.doc.time >= end - 1e-4 || this.doc.time < start) this.scene.setTime(start);
     this.playing = true;
     this.stage.editable = false;
     this._lastTick = performance.now();
@@ -255,10 +299,10 @@ export class App extends Emitter {
       const dt = Math.min(0.2, (now - this._lastTick) / 1000);
       this._lastTick = now;
       let next = this.doc.time + dt;
-      if (next >= this.doc.canvas.duration) {
-        if (this.doc.loop) next -= this.doc.canvas.duration;
+      if (next >= end) {
+        if (this.doc.loop) next = start + ((next - start) % (end - start));
         else {
-          this.scene.setTime(this.doc.canvas.duration);
+          this.scene.setTime(end);
           this.stop();
           return;
         }
@@ -281,6 +325,7 @@ export class App extends Emitter {
   /* ------------------------------------------------------------ history */
 
   undo() {
+    this.tools.cancelGesture();
     if (!this.history.canUndo) {
       this.status(t("st.nothingToUndo"));
       return;
@@ -294,6 +339,7 @@ export class App extends Emitter {
   }
 
   redo() {
+    this.tools.cancelGesture();
     if (!this.history.canRedo) {
       this.status(t("st.nothingToRedo"));
       return;
@@ -309,7 +355,10 @@ export class App extends Emitter {
   /* ------------------------------------------------------------ selection */
 
   async deleteSelection() {
-    const ids = this.doc.selection.slice();
+    const ids = this.scene
+      .selectedElements()
+      .filter((e) => !e.locked)
+      .map((e) => e.id);
     if (!ids.length) return;
     const ok = await confirmDialog({
       title: t("dlg.deleteTitle", { n: ids.length }),
@@ -326,7 +375,13 @@ export class App extends Emitter {
   }
 
   duplicateSelection() {
-    const copies = this.scene.duplicate(this.doc.selection);
+    let copies;
+    try {
+      copies = this.scene.duplicate(this.doc.selection, validateInsert);
+    } catch (error) {
+      toast(error.message,{kind:"err"});
+      return;
+    }
     if (!copies.length) return;
     this.markDirty();
     this.status(t("st.duplicated"));
@@ -337,7 +392,8 @@ export class App extends Emitter {
   copySelection() {
     const sel = this.scene.selectedElements();
     if (!sel.length) return false;
-    this._clipboard = sel.map((el) => toPlain(el));
+    const ids = new Set(this.doc.selection);
+    this._clipboard = this.doc.elements.filter(e=>ids.has(e.id)).map(toPlain);
     return true;
   }
 
@@ -356,11 +412,16 @@ export class App extends Emitter {
     const copies = this._clipboard.map((src) => {
       const copy = deepClone(src);
       copy.id = uid(src.type);
-      copy.x += 24;
-      copy.y += 24;
+      translate(copy, 24, 24);
       return copy;
     });
-    this.scene.addMany(copies);
+    try {
+      validateInsert(this.scene, copies);
+      this.scene.addMany(isolateGroups(copies));
+    } catch (error) {
+      toast(error.message,{kind:"err"});
+      return;
+    }
     this.markDirty();
     this.timeline?.refresh();
     this.layers?.refresh(true);
@@ -379,12 +440,15 @@ export class App extends Emitter {
     }
     const trimmed = (text || "").trim();
     if (!trimmed) return false;
+    if (new Blob([trimmed]).size > 32 * 1024 ** 2) {
+      toast("32 MiB max / 最大 32 MiB", { kind: "err" });
+      return true;
+    }
     try {
       if (trimmed.startsWith("{")) {
         const parsed = JSON.parse(trimmed);
-        const doc = parsed.scene || parsed;
-        if (doc && Array.isArray(doc.elements) && doc.elements.length) {
-          this.loadDocument(doc, t("ctx.pastedFromClipboard"));
+        if (parsed) {
+          await this.loadDocument(parsed, t("ctx.pastedFromClipboard"));
           return true;
         }
       }
@@ -392,8 +456,9 @@ export class App extends Emitter {
         this.importSvgText(trimmed, t("ctx.pastedFromClipboard"));
         return true;
       }
-    } catch {
-      return false;
+    } catch (error) {
+      toast(error.message, { kind: "err" });
+      return true;
     }
     return false;
   }
@@ -405,23 +470,40 @@ export class App extends Emitter {
   }
 
   reorderSelection(direction) {
-    const ids = this.doc.selection.slice();
+    const ids = this.scene
+      .selectedElements()
+      .filter((e) => !e.locked)
+      .map((e) => e.id);
     if (!ids.length) return;
-    if (direction === Infinity) {
-      for (const id of ids) this.scene.reorder(id, this.doc.elements.length - 1, "reorder");
-    } else if (direction === -Infinity) {
-      for (const id of ids) this.scene.reorder(id, 0, "reorder");
-    } else {
-      this.scene.reorderMany(ids, direction, "reorder");
-    }
+    this.scene.reorderMany(ids, direction, "reorder");
     this.markDirty();
     this.timeline?.refresh();
     this.dock?.refreshTab("layers");
     this.dock?.refresh();
   }
 
+  groupSelection(ungroup = false) {
+    const groups = new Set(this.doc.elements.map((e) => e.groupName));
+    let index = 1;
+    while (groups.has(bi("组 ", "Group ") + index)) index++;
+    const why = groupSelection(this.scene, bi("组 ", "Group ") + index, ungroup);
+    if (why) {
+      const reasons = {
+        none: bi("请先选中一个组。", "Select a group first."),
+        nested: bi("单层分组：请先解组，原组未改变。", "Ungroup first. Existing groups were not changed."),
+        locked: bi("组内含锁定图层，请先解锁。原组未改变。", "Unlock group members first. Nothing changed."),
+      };
+      this.toastMessage(reasons[why] || bi("请至少选择两个图层。", "Select at least two layers."), "warn");
+    }
+  }
+
+  distribute(axis) {
+    if (!distribute(this.scene, axis))
+      this.toastMessage(bi("至少选择三个可编辑图层。", "Select at least three editable layers."), "warn");
+  }
+
   alignSelection(mode) {
-    const sel = this.scene.selectedElements();
+    const sel = this.scene.selectedElements().filter((e) => !e.locked && e.visible);
     if (sel.length < 2) return;
     const boxes = sel.map((el) => ({
       el,
@@ -443,6 +525,8 @@ export class App extends Emitter {
         else if (mode === "middle") dy = (minY + maxY) / 2 - (b.y + b.h / 2);
         el.x += dx;
         el.y += dy;
+        for (const key of el.keys.x || []) key.v += dx;
+        for (const key of el.keys.y || []) key.v += dy;
         el._rev = (el._rev | 0) + 1;
       }
     });
@@ -452,7 +536,7 @@ export class App extends Emitter {
   }
 
   flipSelection(axis) {
-    const sel = this.scene.selectedElements();
+    const sel = this.scene.selectedElements().filter((e) => !e.locked && e.visible);
     if (!sel.length) return;
     this.scene.live(() => {
       for (const el of sel) flipElement(el, axis);
@@ -469,6 +553,8 @@ export class App extends Emitter {
       for (const el of sel) {
         el.x += dx;
         el.y += dy;
+        for (const key of el.keys.x || []) key.v += dx;
+        for (const key of el.keys.y || []) key.v += dy;
         el._rev = (el._rev | 0) + 1;
       }
     });
@@ -497,7 +583,7 @@ export class App extends Emitter {
     });
     if (!ok) return;
     this.scene.mutate("clear", (doc) => {
-      doc.elements = [];
+      doc.elements = doc.elements.filter((el) => el.locked);
       doc.selection = [];
     });
     this.markDirty();
@@ -508,72 +594,116 @@ export class App extends Emitter {
 
   /* ------------------------------------------------------------ files */
 
+  async openExample() {
+    const example = eclipse();
+    await this.loadDocument(example, example.name);
+  }
+
   async newScene() {
-    if (this.doc.elements.length) {
-      const ok = await confirmDialog({
-        title: t("dlg.newTitle"),
-        body: t("dlg.newBody"),
-        confirmLabel: t("file.new"),
-      });
-      if (!ok) return;
-    }
-    this.scene.reset();
-    this.history.clear();
-    this.dirty = false;
-    this.emit("dirty");
-    this.emit("history");
-    this.status(t("st.newScene"));
-    this.stage.fit();
-    this.timeline?.refresh();
-    this.dock?.refresh();
+    await this.loadDocument(blankDocument(), t("file.untitled"), { fresh: true });
   }
 
   saveProject() {
-    const payload = {
-      format: "svgen.scene",
-      version: 2,
-      app: "SVGen Studio",
-      saved: new Date().toISOString(),
-      scene: this.scene.toJSON(),
-    };
+    let payload;
+    try {
+      payload = encodeProject(this.scene.toJSON());
+    } catch (error) {
+      toast(bi("无法写出可重开的工程：","Cannot save a reloadable project: ")+error.message,{kind:"err"});
+      return false;
+    }
     const name = `${safeName(this.doc.name, "scene")}.svgen.json`;
-    downloadBlob(new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }), name);
-    this.status(t("st.saved"));
-    this.dirty = false;
+    downloadBlob(new Blob([payload], { type: "application/json" }), name);
+    // Download and browser persistence are separate operations. Do not
+    // suppress unload protection when the draft quota has been exhausted.
+    this.dirty = !this.persist();
     this.emit("dirty");
-    toast(t("st.saved"), { kind: "ok" });
+    if (!this.dirty) toast(t("st.saved"), { kind: "ok" });
+  }
+
+  async saveAs() {
+    const name = await promptDialog({
+      title: t("file.saveAs"),
+      label: t("file.save"),
+      value: this.doc.name || t("file.untitled"),
+    });
+    if (!name?.trim()) return;
+    if(this.drafts.state==="waiting" && !this.persist()) return;
+    this.drafts.switchTo();
+    this.scene.mutate("rename-doc", (d) => {
+      d.name = name.trim();
+    });
+    this.saveProject();
   }
 
   async openProject() {
-    const file = await pickFile(".json,application/json");
+    const file = await pickFile(".json,.svg,application/json,image/svg+xml");
     if (!file) return;
     try {
+      if (file.size > 32 * 1024 ** 2) throw new RangeError("32 MiB max / 最大 32 MiB");
       const text = await readFileText(file);
-      const parsed = JSON.parse(text);
-      this.loadDocument(parsed.scene || parsed, file.name);
+      if (/\.svg$/i.test(file.name) || file.type === "image/svg+xml") {
+        // Open uses the SVG's artboard; Import remains additive and undoable.
+        const result = parseSVG(text);
+        if (!result.elements.length) {
+          this._showImportNotes([t("st.importNone"), ...result.warnings]);
+          return;
+        }
+        const doc = blankDocument();
+        doc.canvas.width = result.width;
+        doc.canvas.height = result.height;
+        doc.elements = result.elements;
+        doc.name = file.name.replace(/\.svg$/i, "");
+        if ((await this.loadDocument(doc, file.name)) && result.warnings.length) {
+          this._showImportNotes(result.warnings);
+        }
+      } else await this.loadDocument(text, file.name);
     } catch (err) {
       toast(`${t("exp.failed")}: ${err.message}`, { kind: "err" });
     }
   }
 
-  loadDocument(doc, name) {
-    this.scene.replaceDocument(doc, { label: "open" });
-    this.history.clear();
-    this.dirty = false;
-    this.emit("dirty");
-    this.emit("history");
-    this.stage.fit();
-    this.timeline?.refresh();
-    this.dock?.refresh();
-    this.dock?.refreshTab("layers");
-    this.topbar?.syncTitle();
-    this.status(t("st.loaded", { name: name || this.doc.name }));
+  async loadDocument(input, name, { fresh = false, id } = {}) {
+    // Validate before prompting or changing history, timers or active slot.
+    const doc = parseProject(input);
+    if (this.dirty || (fresh && this.doc.elements.length)) {
+      const ok = await confirmDialog({
+        title: fresh ? t("dlg.newTitle") : t("file.open"),
+        body: bi(
+          "当前作品会先保存为独立草稿，不会被新工程覆盖。",
+          "Keep the current document as a separate local draft before switching?",
+        ),
+        confirmLabel: fresh ? t("file.new") : t("file.open"),
+      });
+      if (!ok) return false;
+      if (!this.persist()) return false;
+    }
+    this.stop();
+    this.tools.cancelGesture();
+    this.drafts.switchTo(id);
+    this._loading = true;
+    try {
+      this.scene.replaceDocument(doc, { label: "open" });
+      this.history.clear();
+      this.dirty = false;
+      this.timeline?.clearSelection?.();
+      this.timeline?.sheet?.reset();
+      this.emit("history");
+      this.stage.fit();
+      this.dock?.refresh();
+      this.topbar?.syncAll();
+      this.status(fresh ? t("st.newScene") : t("st.loaded", { name: name || doc.name }));
+    } finally {
+      this._loading = false;
+    }
+    if (!this.persist()) this.dirty = true;
+    return true;
   }
 
   async importSvg() {
     const file = await pickFile(".svg,image/svg+xml");
     if (!file) return;
     try {
+      if (file.size > 32 * 1024 ** 2) throw new RangeError("32 MiB max / 最大 32 MiB");
       const text = await readFileText(file);
       this.importSvgText(text, file.name);
     } catch (err) {
@@ -591,6 +721,9 @@ export class App extends Emitter {
       if (result.warnings.length) this._showImportNotes(result.warnings);
       return;
     }
+    // Validate the proposed combined document before touching the scene.
+    // Invalid coordinates or limits must never poison the recovery slot.
+    parseProject({ ...this.doc, elements: [...this.doc.elements, ...result.elements] });
     this.scene.addMany(result.elements, { label: "import" });
     this.markDirty();
     this.status(t("st.imported", { n: result.elements.length }));
@@ -632,22 +765,125 @@ export class App extends Emitter {
   /* ------------------------------------------------------------ autosave */
 
   persist() {
+    // Never save a half-finished drag, even if the tab is hidden mid-gesture.
+    const doc = this.scene._liveSnapshot ? JSON.parse(this.scene._liveSnapshot) : this.scene.toJSON();
+    const prior = this.drafts.state;
+    const ok = this.drafts.write(doc);
+    this.emit("dirty");
+    if (!ok && prior !== "failed") this.notifyDraftFailure();
+    return ok;
+  }
+
+  notifyDraftFailure() {
+    toast(
+      this.drafts.state === "damaged"
+        ? bi(
+            "草稿无法读取，原数据已保留。请打开「最近工程」恢复。",
+            "Could not open draft. Original kept. See Recent projects.",
+          )
+        : bi(
+            "草稿保存失败，请另存文件或清理草稿后重试。",
+            "Draft failed. Save a file or clear draft storage and retry.",
+          ),
+      { kind: "err", timeout: 8000 },
+    );
+  }
+
+  async recentProjects() {
+    const body = h("div", { class: "drafts" });
+    const label = bi("最近工程与恢复", "Recent & recovery");
+    let items;
     try {
-      localStorage.setItem(
-        AUTOSAVE_KEY,
-        JSON.stringify({ version: 2, saved: Date.now(), scene: this.scene.toJSON() })
-      );
+      items = this.drafts.list();
     } catch {
-      /* storage unavailable or full */
+      items = [];
+      this.notifyDraftFailure();
+    }
+    const kb = (bytes) => (bytes / 1024).toFixed(1) + " KiB";
+    const size = items.reduce((total, x) => total + x.bytes, 0);
+    body.append(
+      h("p", {
+        class: "info-block",
+        text: bi("仅保存在当前浏览器 · 占用约 ", "This browser only · approx. ") + kb(size),
+      }),
+    );
+    if (this.drafts.error) body.append(h("p", { class: "info-block", text: this.drafts.error.message }));
+    let exit;
+    for (const item of items) {
+      const text = item.damaged ? bi("无法读取", "Unreadable") : item.name || t("file.untitled");
+      const detail = [
+        item.active && bi("当前", "Current"),
+        item.backup && bi("上一版", "Previous"),
+        item.legacy && "v2",
+        item.saved && new Date(item.saved).toLocaleString(),
+        kb(item.bytes),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const choose = h("button", { type: "button", class: "draft-open", disabled: item.damaged, title: text }, [
+        h("b", { text }),
+        h("span", { text: detail }),
+      ]);
+      choose.onclick = () => exit({ kind: "open", item });
+      const save = h("button", { class: "btn sm", text: bi("备份", "Save") });
+      save.onclick = () =>
+        downloadBlob(
+          new Blob([this.drafts.db.getItem(item.key)], { type: "application/json" }),
+          safeName(text, "draft") + ".svgen.json",
+        );
+      const remove = h("button", { class: "btn sm", text: t("edit.delete") });
+      remove.onclick = () => exit({ kind: "remove", item });
+      body.append(h("div", { class: "draft-row" }, [choose, save, remove]));
+    }
+    const result = await modal({
+      title: label,
+      body,
+      actions: [
+        { label: t("dlg.cancel"), value: null },
+        { label: t("file.saveAs"), value: { kind: "save" } },
+        { label: bi("重试保存", "Retry"), variant: "brand", value: { kind: "retry" } },
+      ],
+      onMount: (_, close) => {
+        exit = close;
+      },
+    });
+    if (!result) return;
+    const { kind, item } = result;
+    try {
+      if (kind === "save") return this.saveAs();
+      if (kind === "retry") {
+        if (this.persist()) toast(bi("草稿已保存", "Draft saved"), { kind: "ok" });
+        else this.notifyDraftFailure();
+        return;
+      }
+      if (kind === "open") {
+        const text = this.drafts.db.getItem(item.key);
+        await this.loadDocument(text, item.name, { id: item.id || undefined });
+      } else if (
+        await confirmDialog({
+          title: t("edit.delete"),
+          body: bi(
+            "仅删除这份本地草稿。当前画布不会改变。",
+            "Delete just this local draft? The open canvas will be kept.",
+          ),
+          danger: true,
+          confirmLabel: t("edit.delete"),
+        })
+      ) {
+        this.drafts.remove(item.key);
+        if (item.active) {
+          this.dirty = true;
+          this.emit("dirty");
+        }
+        return this.recentProjects();
+      }
+    } catch (error) {
+      toast(error.message, { kind: "err" });
     }
   }
 
   clearAutosave() {
-    try {
-      localStorage.removeItem(AUTOSAVE_KEY);
-    } catch {
-      /* ignore */
-    }
+    return this.recentProjects();
   }
 
   /* ------------------------------------------------------------ backend */
@@ -667,6 +903,7 @@ export class App extends Emitter {
       .info({ refresh: true })
       .then((info) => {
         this.conn.info = info;
+        this.conn.online = true;
         this.emit("connection", { online: true, info });
         return info;
       })
@@ -696,6 +933,6 @@ function pickFile(accept) {
 function escapeHTML(value) {
   return String(value).replace(
     /[&<>"']/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 }

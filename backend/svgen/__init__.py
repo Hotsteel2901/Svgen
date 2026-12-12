@@ -12,3 +12,5 @@ from .logs import log
 
 APP_NAME = __app_name__
 VERSION = __version__
+
+__all__ = ["APP_NAME", "VERSION", "_platform", "log"]

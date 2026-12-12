@@ -5,39 +5,10 @@ import { h, attachTooltip, menu, theme } from "./shell.js";
 import { openBrushMenu } from "./contextmenu.js";
 import { openColorPopover } from "./colorpopover.js";
 import { RAIL_GROUP_COLOR } from "./palette.js";
-import { t } from "../i18n/index.js";
+import { t,bi } from "../i18n/index.js";
 import { toHex, parseColor } from "../core/color.js";
 
-const TOOL_GROUPS = [
-  {
-    id: "select",
-    tools: [
-      { id: "select", icon: "cursor", key: "V" },
-      { id: "hand", icon: "hand", key: "H" },
-      { id: "eyedropper", icon: "eyedropper", key: "I" },
-    ],
-  },
-  {
-    id: "draw",
-    tools: [
-      { id: "pen", icon: "pen", key: "P" },
-      { id: "path", icon: "path", key: "B" },
-      { id: "text", icon: "text", key: "T" },
-    ],
-  },
-  {
-    id: "shape",
-    tools: [
-      { id: "rect", icon: "rect", key: "R" },
-      { id: "rounded", icon: "rounded", key: "U" },
-      { id: "ellipse", icon: "ellipse", key: "O" },
-      { id: "line", icon: "line", key: "L" },
-      { id: "arrow", icon: "arrow", key: "A" },
-      { id: "polygon", icon: "polygon", key: "G" },
-      { id: "star", icon: "star", key: "S" },
-    ],
-  },
-];
+import { TOOL_GROUPS, keys } from "../core/shortcuts.js";
 
 export class Rail {
   constructor(app, root) {
@@ -50,6 +21,12 @@ export class Rail {
 
   render() {
     this.root.innerHTML = "";
+    this.buttons.clear();
+    const add=h("button",{type:"button",class:"tool kit-add",dataset:{action:"open-library"},onclick:()=>this.app.kit.gallery()},[
+      h("span",{html:icon("shapes",21)}),h("span",{text:bi("插入","Insert")}),
+    ]);
+    attachTooltip(add,t("studio.shapes"),keys["studio.shapes"]);
+    this.root.append(add);
 
     for (const group of TOOL_GROUPS) {
       const wrap = h("div", { class: "rail-group" });
@@ -76,8 +53,8 @@ export class Rail {
     swatchGroup.style.setProperty("--group-color", RAIL_GROUP_COLOR.style);
     swatchGroup.dataset.group = "style";
     const stack = h("div", { class: "swatch-stack" });
-    this.fillSwatch = this._swatch("fg", () => this.app.paint.fill, (c) => this.app.setFill(c));
-    this.strokeSwatch = this._swatch("bg", () => this.app.paint.stroke, (c) => this.app.setStroke(c));
+    this.fillSwatch = this._swatch("fg", "fill");
+    this.strokeSwatch = this._swatch("bg", "stroke");
     const swap = h("button", { class: "swap", type: "button", html: icon("swap", 10) });
     attachTooltip(swap, t("tool.swapColors"), "X");
     swap.addEventListener("click", () => this.app.swapColors());
@@ -90,7 +67,7 @@ export class Rail {
       dataset: { tool: "brush" },
       html: icon("sliders", 16),
     });
-    attachTooltip(widthBtn, t("brush.settings"), "B");
+    attachTooltip(widthBtn, t("brush.settings"));
     widthBtn.addEventListener("click", (evt) => openBrushMenu(this.app, evt.currentTarget));
     swatchGroup.appendChild(widthBtn);
 
@@ -102,7 +79,7 @@ export class Rail {
     paintGroup.style.setProperty("--group-color", RAIL_GROUP_COLOR.action);
     paintGroup.dataset.group = "action";
     const paintBtn = h("button", { class: "tool", type: "button", dataset: { tool: "paint" }, html: icon("brush", 16) });
-    attachTooltip(paintBtn, t("doc.pickBackground"), "Shift+B");
+    attachTooltip(paintBtn, t("doc.pickBackground"), keys["doc.pickBackground"]);
     paintBtn.addEventListener("click", () => this.app.fillCanvas());
     paintGroup.appendChild(paintBtn);
     this.root.appendChild(paintGroup);
@@ -118,7 +95,7 @@ export class Rail {
       html: icon("grid", 16),
       "aria-pressed": String(!!this.app.scene.doc.showGrid),
     });
-    attachTooltip(gridBtn, t("view.grid"), "Ctrl+'");
+    attachTooltip(gridBtn, t("view.grid"), keys["view.grid"]);
     gridBtn.addEventListener("click", () => {
       this.app.toggleGrid();
       gridBtn.setAttribute("aria-pressed", String(!!this.app.scene.doc.showGrid));
@@ -127,7 +104,7 @@ export class Rail {
     bottom.appendChild(gridBtn);
 
     const clearBtn = h("button", { class: "tool", type: "button", html: icon("trash", 16) });
-    attachTooltip(clearBtn, t("edit.delete"));
+    attachTooltip(clearBtn, t("doc.clearCanvas"));
     clearBtn.addEventListener("click", () => this.app.clearCanvas());
     bottom.appendChild(clearBtn);
     this.root.appendChild(bottom);
@@ -135,7 +112,8 @@ export class Rail {
     this.syncPaint();
   }
 
-  _swatch(kind, get, set) {
+  _swatch(kind, channel) {
+    const get = () => this.app.paint[channel];
     const el = h("button", { class: `swatch ${kind}`, type: "button" }, [h("i")]);
     attachTooltip(el, kind === "fg" ? t("tool.fill") : t("tool.stroke"));
     el.addEventListener("click", (evt) => {
@@ -144,14 +122,7 @@ export class Rail {
         anchor: el,
         value: get(),
         title: kind === "fg" ? t("tool.fill") : t("tool.stroke"),
-        onInput: (color) => {
-          set(color);
-          el._refresh();
-        },
-        onCommit: (color) => {
-          set(color);
-          el._refresh();
-        },
+        ...this.app.paintSession(channel),
       });
     });
     el._refresh = () => {

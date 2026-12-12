@@ -10,9 +10,8 @@ import os
 import sys
 import threading
 
-from .logs import log
-from .platform import fs
 from . import rsops
+from .logs import log
 
 _LOCK = threading.Lock()
 _ENGINE = None  # (lib, render_fn, free_fn, version)
@@ -95,6 +94,9 @@ def _load():
         lib.svgen_last_error.restype = ctypes.c_char_p
 
         version = lib.svgen_version()
+        if version != rsops.VERSION:
+            log.warn("Rebuild svgen_rs with 'python3 backend/svgen.py build-rs' (paint protocol v%d)" % rsops.VERSION)
+            return None
     except AttributeError as exc:
         log.warn("svgen_rs is missing an expected symbol (%s) — falling back" % exc)
         return None
@@ -111,13 +113,13 @@ def last_error() -> str:
         return ""
     try:
         raw = eng[0].svgen_last_error()
-    except Exception:
+    except (OSError, TypeError, ValueError, AttributeError):
         return ""
     if not raw:
         return ""
     try:
         return raw.decode("utf-8", "replace")
-    except Exception:
+    except (OSError, TypeError, ValueError, AttributeError):
         return ""
 
 
@@ -128,7 +130,6 @@ def _fail(what, rc):
 
 def engine():
     """The loaded (lib, path) pair, loading it on first use. None if absent."""
-    global _ENGINE
     if _ENGINE is None:
         with _LOCK:
             if _ENGINE is None:
@@ -147,9 +148,9 @@ def info():
     lib, path = eng
     try:
         version = lib.svgen_version()
-    except Exception:
+    except (OSError, TypeError, ValueError, AttributeError):
         version = 0
-    return {"path": path, "version": version, "api": 1}
+    return {"path": path, "version": version, "api": rsops.VERSION}
 
 
 def encode_gif(frames, width, height, delay_cs=5, loop=True):
@@ -163,9 +164,15 @@ def encode_gif(frames, width, height, delay_cs=5, loop=True):
         raise RuntimeError("svgen_rs native engine not available")
     lib = eng[0]
 
+    if not (1 <= width <= 65535 and 1 <= height <= 65535 and 1 <= delay_cs <= 65535):
+        raise ValueError("invalid GIF dimensions or delay")
+    if width * height > 24 * 1024**2 or not 1 <= len(frames) <= 72_000:
+        raise ValueError("invalid GIF pixel or frame count")
+    if width * height * 4 * len(frames) > 256 * 1024**2:
+        raise ValueError("GIF input exceeds 256 MiB; use the streaming encoder")
     expected = width * height * 4
     for i, f in enumerate(frames):
-        if len(f) < expected:
+        if len(f) != expected:
             raise ValueError("frame %d has %d bytes, need %d for %dx%d"
                              % (i, len(f), expected, width, height))
     buffers = [ctypes.create_string_buffer(bytes(f), len(f)) for f in frames]
@@ -187,12 +194,14 @@ def encode_gif(frames, width, height, delay_cs=5, loop=True):
     if rc != 0 or not handle.value:
         raise _fail("svgen_rs gif encode", rc)
     try:
+        if not data or not 0 < out_len.value <= 512 * 1024**2:
+            raise RuntimeError("invalid native GIF output")
         return ctypes.string_at(data, out_len.value)
     finally:
         lib.svgen_free(handle)
 
 
-def render_to_pixels(svg_text, width=None, height=None, background=None):
+def render_to_pixels(svg_text, width=None, height=None, background=None, *, ss=2, cache=None):
     """Render via the Rust engine. Returns (width, height, RGBA bytearray).
 
     Raises RuntimeError if the native engine is not available.
@@ -202,8 +211,7 @@ def render_to_pixels(svg_text, width=None, height=None, background=None):
         raise RuntimeError("svgen_rs native engine not available")
     lib = eng[0]
 
-    width, height, ops = rsops.build_ops(svg_text, width, height, background)
-    ss = rsops.raster.SUPERSAMPLE
+    width, height, ops = rsops.build_ops(svg_text, width, height, background, ss=ss, cache=cache)
 
     ops_bytes = ctypes.create_string_buffer(ops, len(ops))
     bg = b"\x00\x00\x00\x00"
@@ -232,7 +240,9 @@ def render_to_pixels(svg_text, width=None, height=None, background=None):
     if rc != 0 or not handle.value:
         raise _fail("svgen_rs render", rc)
     try:
-        if out_len.value < out_w.value * out_h.value * 4:
+        if out_w.value != width or out_h.value != height or not data:
+            raise RuntimeError("svgen_rs returned unexpected image dimensions")
+        if out_len.value != out_w.value * out_h.value * 4:
             raise RuntimeError("svgen_rs returned a short buffer (%d bytes)" % out_len.value)
         raw = ctypes.string_at(data, out_len.value)
         return int(out_w.value), int(out_h.value), bytearray(raw)

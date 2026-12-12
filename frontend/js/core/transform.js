@@ -1,7 +1,7 @@
 /**
  * Small 2-D transform helpers shared by the tools and the importer.
  *
- * An element's world transform is `rotate(rotation) · scale(sx, sy) · local +
+ * An element's world transform is `rotate(rotation) · scale(sx, sy) · shearX · local +
  * (x, y)`. Everything here assumes that same order.
  */
 
@@ -19,12 +19,13 @@ export function inversePoint(el, px, py) {
   const [rx, ry] = rotatePoint(px - el.x, py - el.y, -(el.rotation || 0));
   const sx = el.scaleX ?? 1;
   const sy = el.scaleY ?? 1;
-  return [sx === 0 ? 0 : rx / sx, sy === 0 ? 0 : ry / sy];
+  const ly = sy === 0 ? 0 : ry / sy;
+  return [sx === 0 ? 0 : rx / sx - (el.skew || 0) * ly, ly];
 }
 
 /** Design point → scene space. */
 export function forwardPoint(el, lx, ly) {
-  const [rx, ry] = rotatePoint(lx * (el.scaleX ?? 1), ly * (el.scaleY ?? 1), el.rotation || 0);
+  const [rx, ry] = rotatePoint((lx + (el.skew || 0) * ly) * (el.scaleX ?? 1), ly * (el.scaleY ?? 1), el.rotation || 0);
   return [rx + el.x, ry + el.y];
 }
 
@@ -35,7 +36,8 @@ export function toMatrix(el) {
   const s = Math.sin(r);
   const sx = el.scaleX ?? 1;
   const sy = el.scaleY ?? 1;
-  return [c * sx, s * sx, -s * sy, c * sy, el.x, el.y];
+  const k = sx * (el.skew || 0);
+  return [c * sx, s * sx, c * k - s * sy, s * k + c * sy, el.x, el.y];
 }
 
 export function multiplyMatrices(m1, m2) {
@@ -69,16 +71,9 @@ export function applyMatrixToPoint(m, x, y) {
 
 /** Flip an element horizontally / vertically about its own centre. */
 export function flipElement(el, axis) {
-  if (axis === "x") {
-    el.scaleX = -(el.scaleX ?? 1);
-    if (el.type === "path") {
-      for (const p of el.points) p[0] = -p[0];
-    }
-  } else {
-    el.scaleY = -(el.scaleY ?? 1);
-    if (el.type === "path") {
-      for (const p of el.points) p[1] = -p[1];
-    }
-  }
+  // Never reflect both coordinates and their transform: the two cancel out.
+  const prop = axis === "x" ? "scaleX" : "scaleY";
+  el[prop] = -(el[prop] ?? 1);
+  for (const key of el.keys?.[prop] || []) key.v = -key.v;
   el._rev = (el._rev | 0) + 1;
 }
